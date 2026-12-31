@@ -8,6 +8,7 @@ import Accounts from "./pages/Accounts";
 import Portfolio from "./pages/Portfolio";
 import Documents from "./pages/Documents";
 import Members from "./pages/Members";
+import Sessions from "./pages/Sessions";
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -28,6 +29,7 @@ export default function App() {
             <Route path="portfolio" element={<Portfolio />} />
             <Route path="documents" element={<Documents />} />
             <Route path="members" element={<Members />} />
+            <Route path="sessions" element={<Sessions />} />
           </Route>
         </Routes>
       </BrowserRouter>

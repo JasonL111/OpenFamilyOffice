@@ -105,6 +105,51 @@ authRouter.get("/me", authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Only called after authenticate. Use one cutoff for the current session and its peers.
+function personalSessions(req: Request) {
+  const { sub: userId, householdId, role } = req.session!;
+  const hash = readSessionHash(req)!;
+  const scope = { userId, householdId, role, expiresAt: { gt: new Date() } };
+  return {
+    current: {
+      ...scope, tokenHash: hash,
+      user: { householdId, role, status: "ACTIVE" as const, ...(privileged(role) && { mfaSecret: { not: null } }) },
+    },
+    others: { ...scope, tokenHash: { not: hash } },
+  };
+}
+
+authRouter.get("/sessions", authenticate, async (req, res, next) => {
+  try {
+    const { current, others } = personalSessions(req);
+    const [session, otherSessions] = await prisma.$transaction([
+      prisma.session.findFirst({ where: current, select: { expiresAt: true } }),
+      prisma.session.count({ where: others }),
+    ], { isolationLevel: "RepeatableRead" });
+    if (!session) return res.status(401).json({ error: "Sign in required" });
+    res.json({ expiresAt: session.expiresAt, otherSessions });
+  } catch (err) { next(err); }
+});
+
+authRouter.post("/sessions/revoke-others", authenticate, async (req, res, next) => {
+  try {
+    z.object({}).strict().parse(req.body ?? {});
+    const { sub, householdId } = req.session!;
+    const revoked = await prisma.$transaction(async tx => {
+      // Serialize with login and competing sign-outs. Recheck after waiting so a
+      // session that just lost the race cannot sign the surviving session out.
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${sub} AND "householdId" = ${householdId} FOR NO KEY UPDATE`;
+      const { current, others } = personalSessions(req);
+      if (!await tx.session.findFirst({ where: current, select: { expiresAt: true } })) return null;
+      const { count } = await tx.session.deleteMany({ where: others });
+      if (count) await audit(req, "auth.sessions.revoke-others", { type: "User", id: sub }, { revoked: count }, tx);
+      return count;
+    });
+    if (revoked === null) return res.status(401).json({ error: "Sign in required" });
+    res.json({ revoked });
+  } catch (err) { next(err); }
+});
+
 authRouter.get("/users", authenticate, authorize("OWNER", "ADMIN"), async (req, res, next) => {
   try {
     res.json(await prisma.user.findMany({

@@ -49,9 +49,20 @@ All sessions for that user and unused, unexpired invitations they issued are rev
 | Manage document readers | Yes | Yes | No | No | No |
 | Invite non-admin users | Yes | Yes | No | No | No |
 | Invite admin | Fresh TOTP | No | No | No | No |
+| Review and end the user's own other sessions | Yes | Yes | Yes | Yes | Yes |
 | Suspend non-owner or revoke their sessions | Yes | No | No | No | No |
 
 This policy assumes all roles may see household totals. Do not enroll external advisors if this is inappropriate. Reader grants are per user. A role or status change invalidates existing sessions. Access checks run on each new request. In-flight operations and files already downloaded cannot be recalled.
+
+### Personal sessions
+
+Open **Sessions** to see when your current session expires and how many other active sessions you have. A single device may have several sessions. Tabs sharing a cookie use the same session. The page refreshes after successful session checks, or you can select **Refresh**.
+
+On a trusted browser, choose **Sign out other sessions** and then **Confirm sign out**. This ends the other active sessions for the account at the time the server processes the request. Your current session and its original expiry stay unchanged. New sign-ins remain possible. Use **Sign out** to leave this browser as well. If you suspect someone else knows your credentials, follow the credential recovery procedure and review the audit log.
+
+`GET /api/auth/sessions` returns the current expiry and the count of other active sessions. `POST /api/auth/sessions/revoke-others` takes no account or session parameters. The server derives the scope from the authenticated session. A successful change records the actual count in `auth.sessions.revoke-others` in the same transaction. A retry that removes no sessions returns zero. If the outcome is uncertain, refresh the count before confirming another sign-out.
+
+### Invitations and financial data
 
 The invitation link carries a single-use credential in its URL fragment. Give it only to the verified owner of the invited email address. The server checks the supplied address against the invitation and cannot independently verify the recipient's mailbox. Invitations expire within 24 hours. No mail delivery is configured. Shared devices must sign out. Password login limits apply per process (10 failures per normalized email and 40 attempts per IP over 15 minutes across authentication routes). Use shared limits and trusted client IP handling before adding replicas or additional proxies.
 
