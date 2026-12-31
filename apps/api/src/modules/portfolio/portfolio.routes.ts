@@ -1,10 +1,11 @@
 import { Router } from "express";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../db.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { audit } from "../../middleware/audit.js";
-import { amount, checkCurrency, currencyCode, Decimal, FinanceError, financeErrors, quantity } from "../accounts/finance.js";
+import { amount, checkCurrency, currencyCode, Decimal, FinanceError, financeErrors, quantity, unitPrice } from "../accounts/finance.js";
 
 export const portfolioRouter = Router();
 portfolioRouter.use(authenticate);
@@ -91,37 +92,120 @@ portfolioRouter.post("/holdings", managers, async (req, res, next) => {
   }
 });
 
-// Round once, after summing all priced positions in each class.
-portfolioRouter.get("/allocation", async (req, res, next) => {
+const latest = { orderBy: { date: "desc" }, take: 1, select: { id: true, date: true, close: true } } as const;
+const priceInput = z.object({
+  close: unitPrice,
+  currency: currencyCode,
+  expectedLatestId: z.string().min(1).nullable(),
+}).strict();
+
+function quote({ id, date, close }: { id: string; date: Date; close: Prisma.Decimal }) {
+  return { id, date, close: close.toFixed(8) };
+}
+
+portfolioRouter.post("/instruments/:id/prices", managers, async (req, res, next) => {
   try {
+    const body = priceInput.parse(req.body);
+    const instrumentId = req.params.id;
     const { householdId } = req.session!;
-    const { baseCurrency } = await prisma.household.findUniqueOrThrow({
+    const price = await prisma.$transaction(async tx => {
+      // All positions in this instrument share the same price history. Read
+      // the latest revision only after the preceding writer has committed.
+      await tx.$queryRaw`SELECT id FROM "Instrument" WHERE id = ${instrumentId} AND "householdId" = ${householdId} FOR NO KEY UPDATE`;
+      const instrument = await tx.instrument.findFirst({
+        where: { id: instrumentId, householdId },
+        select: {
+          currency: true, household: { select: { baseCurrency: true } },
+          holdings: {
+            where: { householdId, account: { householdId } },
+            select: { account: { select: { currency: true } } },
+          },
+          prices: latest,
+        },
+      });
+      if (!instrument?.household || !instrument.holdings.length) throw new FinanceError(404, "Instrument not found");
+      const { baseCurrency } = instrument.household;
+      checkCurrency(baseCurrency, body.currency, instrument.currency);
+      for (const { account } of instrument.holdings) checkCurrency(baseCurrency, account.currency);
+
+      const [previous] = instrument.prices;
+      if ((previous?.id ?? null) !== body.expectedLatestId) {
+        throw new FinanceError(409, "Price changed. Refresh the portfolio before recording a new price.");
+      }
+      const date = new Date();
+      if (previous && previous.date >= date) throw new FinanceError(409, "Review the latest price timestamp before adding a price.");
+      const created = await tx.price.create({ data: { instrumentId, date, close: body.close } });
+      await audit(req, "price.create", { type: "Price", id: created.id }, undefined, tx);
+      return created;
+    });
+    res.status(201).json(quote(price));
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002" && e.meta?.modelName === "Price") {
+      return next(new FinanceError(409, "Price changed. Refresh the portfolio before recording a new price."));
+    }
+    next(e);
+  }
+});
+
+async function positions(householdId: string) {
+  return prisma.$transaction(async tx => {
+    const { baseCurrency } = await tx.household.findUniqueOrThrow({
       where: { id: householdId }, select: { baseCurrency: true },
     });
-    const holdings = await prisma.holding.findMany({
+    const holdings = await tx.holding.findMany({
       where: { householdId, account: { householdId }, instrument: { householdId } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: {
-        quantity: true,
-        account: { select: { currency: true } },
+        id: true, quantity: true,
+        account: { select: { id: true, name: true, currency: true } },
         instrument: {
-          select: {
-            currency: true, assetClass: true,
-            prices: { orderBy: { date: "desc" }, take: 1, select: { close: true } },
-          },
+          select: { id: true, name: true, symbol: true, currency: true, assetClass: true, prices: latest },
         },
       },
     });
-    const totals = new Map<string, InstanceType<typeof Decimal>>();
-    for (const { instrument, account, quantity } of holdings) {
-      checkCurrency(baseCurrency, account.currency, instrument.currency);
-      const [price] = instrument.prices;
-      if (!price) throw new FinanceError(409, "Allocation unavailable until all holdings have prices.");
-      const value = new Decimal(quantity).times(price.close);
-      totals.set(instrument.assetClass, value.plus(totals.get(instrument.assetClass) ?? 0));
+    return { baseCurrency, holdings };
+  }, { isolationLevel: "RepeatableRead" });
+}
+
+// Round once, after summing all priced positions in each class.
+function allocation({ baseCurrency, holdings }: Awaited<ReturnType<typeof positions>>) {
+  const totals = new Map<string, InstanceType<typeof Decimal>>();
+  for (const { instrument, account, quantity } of holdings) {
+    checkCurrency(baseCurrency, account.currency, instrument.currency);
+    const [price] = instrument.prices;
+    if (!price) throw new FinanceError(409, "Allocation unavailable until all holdings have prices.");
+    const value = new Decimal(quantity).times(price.close);
+    totals.set(instrument.assetClass, value.plus(totals.get(instrument.assetClass) ?? 0));
+  }
+  return {
+    currency: baseCurrency,
+    byClass: Object.fromEntries([...totals].map(([key, value]) => [key, value.toFixed(2)])),
+  };
+}
+
+portfolioRouter.get("/allocation", async (req, res, next) => {
+  try {
+    res.json(allocation(await positions(req.session!.householdId)));
+  } catch (e) { next(e); }
+});
+
+portfolioRouter.get("/snapshot", managers, async (req, res, next) => {
+  try {
+    const snapshot = await positions(req.session!.householdId);
+    // Managers still need the rows to supply a missing price.
+    let totals = null;
+    let allocationError = null;
+    try {
+      totals = allocation(snapshot);
+    } catch (e) {
+      if (!(e instanceof FinanceError) || e.status !== 409) throw e;
+      allocationError = e.message;
     }
     res.json({
-      currency: baseCurrency,
-      byClass: Object.fromEntries([...totals].map(([key, value]) => [key, value.toFixed(2)])),
+      holdings: snapshot.holdings.map(({ instrument: { prices, ...instrument }, id, account, quantity }) => ({
+        id, account, instrument, quantity: quantity.toFixed(), latestPrice: prices.length ? quote(prices[0]) : null,
+      })),
+      allocation: totals, allocationError,
     });
   } catch (e) {
     next(e);

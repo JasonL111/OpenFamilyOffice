@@ -8,8 +8,8 @@ ALTER ROLE fo_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATI
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO fo_runtime;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM fo_runtime;
-GRANT SELECT, INSERT ON "AuditLog", "Household", "Account", "Member", "Holding" TO fo_runtime;
-GRANT SELECT ON "Entity", "Price" TO fo_runtime;
+GRANT SELECT, INSERT ON "AuditLog", "Household", "Account", "Member", "Holding", "Price" TO fo_runtime;
+GRANT SELECT ON "Entity" TO fo_runtime;
 GRANT SELECT, INSERT, UPDATE ON "User", "InviteToken", "Document", "Instrument", "Valuation" TO fo_runtime;
 GRANT SELECT, INSERT, DELETE ON "Session" TO fo_runtime;
 COMMIT;

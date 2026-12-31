@@ -13,6 +13,7 @@ const decimalInput = (pattern: RegExp) => z.union([
   z.number().int().safe().transform(String),
 ]).pipe(z.string().regex(pattern));
 export const amount = decimalInput(/^-?\d{1,26}(?:\.\d{1,2})?$/);
+export const unitPrice = decimalInput(/^-?\d{1,20}(?:\.\d{1,8})?$/);
 export const quantity = decimalInput(/^\d{1,20}(?:\.\d{1,8})?$/)
   .refine((value) => /[1-9]/.test(value), "Quantity must be positive");
 export const currencyCode = z.string().regex(/^[A-Z]{3}$/);
