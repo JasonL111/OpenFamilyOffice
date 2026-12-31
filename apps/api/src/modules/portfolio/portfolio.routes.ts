@@ -56,10 +56,14 @@ portfolioRouter.post("/holdings", managers, async (req, res, next) => {
       // A missing ticker is not a shared identifier for private investments.
       const { symbol, assetClass } = body;
       const quote = { householdId, symbol, assetClass, name: body.instrumentName, currency: account.currency };
+      if (symbol) {
+        // Concurrent first entries share the winning insert. Read it in the
+        // next statement without overwriting an existing name or currency.
+        await tx.instrument.createMany({ data: [quote], skipDuplicates: true });
+      }
       const instrument = symbol
-        ? await tx.instrument.upsert({
+        ? await tx.instrument.findUniqueOrThrow({
             where: { householdId_symbol_assetClass: { householdId, symbol, assetClass } },
-            create: quote, update: {},
           })
         : await tx.instrument.create({ data: quote });
       checkCurrency(account.household.baseCurrency, instrument.currency);
