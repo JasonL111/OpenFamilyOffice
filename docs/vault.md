@@ -17,6 +17,14 @@ After a successful upload the filters reset to show the new item. If an upload o
 
 ### Review access
 
+Owners and admins can choose **Review by user** in the vault. Select a user to check all related encrypted documents in the household, including items outside the current title and category filters. The review is read-only. Use **Refresh review** after changing a role or account status.
+
+- **Manager role** covers the whole vault for owners and admins. **Advisor upload** covers an advisor's own uploads. **Direct grant** means the account appears on the document's additional reader list. A document can have more than one source of access.
+- **Allowed** describes the current role, account status and document policy. The reader must still sign in and meet any MFA requirements. The review does not download files or verify their availability.
+- **Blocked** includes suspended or invited users and viewers with retained grants. Before reactivation or a role change, review these entries. Removing a direct grant leaves independent sources of access in place.
+
+Use the main document list to change access. Opening the editor or submitting an upload closes the review. The server checks the account and document again on each download. Copies already saved by a reader cannot be recalled.
+
 Save or cancel an open access editor before switching documents or filters. Refreshing the same document revision keeps your selections. If the revision changes, the item disappears or the list cannot be verified, reopen **Manage access** from a refreshed list before making further changes.
 
 The manager's **Manage access** action replaces the additional reader list. It identifies the uploading advisor, whose own access is independent of any additional grant. A stale edit is rejected.

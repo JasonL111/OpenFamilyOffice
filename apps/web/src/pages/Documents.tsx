@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DocCategory, Role } from "@fo/shared";
 import { api, sessionVersion } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import AccessReview from "../components/AccessReview";
 
 interface Doc {
   id: string;
@@ -35,6 +36,7 @@ export default function Documents() {
   const [notice, setNotice] = useState("");
   const [listError, setListError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   // Recheck the target even if the reader directory arrived after a list refresh.
   const editing = editor && docs?.find(d => d.id === editor.id && d.updatedAt === editor.updatedAt);
@@ -93,6 +95,7 @@ export default function Documents() {
   const upload = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy || editor || !docs) return;
+    setReviewing(false);
     const form = e.currentTarget;
     const data = new FormData(form);
     setError("");
@@ -113,6 +116,7 @@ export default function Documents() {
 
   const edit = async (doc: Doc) => {
     if (busy || editor) return;
+    setReviewing(false);
     setError("");
     setNotice("");
     setBusy(true);
@@ -148,10 +152,15 @@ export default function Documents() {
 
   return (
     <>
-      <h1>Document Vault</h1>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <h1>Document Vault</h1>
+        {manager && !reviewing && <button type="button" disabled={busy || !!editor || !docs}
+          onClick={() => setReviewing(true)}>Review by user</button>}
+      </div>
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
       {listError && <p role="alert">{listError} <button onClick={load}>Retry list</button></p>}
+      {manager && reviewing && docs && <AccessReview onClose={() => setReviewing(false)} />}
 
       {(manager || user?.role === "ADVISOR") && (
         <div className="card" style={{ marginBottom: 24 }}>
