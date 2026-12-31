@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
+import type { User } from "@prisma/client";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { prisma } from "../../db.js";
@@ -160,13 +161,28 @@ authRouter.get("/users", authenticate, authorize("OWNER", "ADMIN"), async (req, 
   } catch (err) { next(err); }
 });
 
-const statusInput = z.object({ status: z.enum(["ACTIVE", "SUSPENDED"]) });
+const expectedAccount = z.object({
+  email: z.string().min(1),
+  role: z.enum(["OWNER", "ADMIN", "ADVISOR", "MEMBER", "VIEWER"]),
+  status: z.enum(["ACTIVE", "SUSPENDED", "INVITED"]),
+}).strict();
+const revokeInput = z.object({ expected: expectedAccount.optional() });
+const statusInput = revokeInput.extend({ status: z.enum(["ACTIVE", "SUSPENDED"]) });
 
-async function revokeSessions(req: Request, res: Response, status?: "ACTIVE" | "SUSPENDED") {
+async function revokeSessions(req: Request, res: Response, expected?: z.infer<typeof expectedAccount>, status?: "ACTIVE" | "SUSPENDED") {
   const where = { id: String(req.params.id), householdId: req.session!.householdId, role: { not: "OWNER" as const } };
-  const changed = await prisma.$transaction(async tx => {
-    const user = await tx.user.findFirst({ where });
-    if (!user || user.status === "INVITED") return false;
+  const result = await prisma.$transaction(async tx => {
+    // Serialize decisions with changes to the selected account. Older clients
+    // can omit the precondition, but must meet the same eligibility rules.
+    const [user] = await tx.$queryRaw<Pick<User, "id" | "email" | "role" | "status">[]>`
+      SELECT id, email, role, status FROM "User"
+      WHERE id = ${where.id} AND "householdId" = ${where.householdId}
+        AND role <> 'OWNER' AND status <> 'INVITED'
+      FOR NO KEY UPDATE`;
+    if (!user) return 404;
+    if (expected && (user.email !== expected.email || user.role !== expected.role || user.status !== expected.status)) {
+      return 409;
+    }
     if (status) await tx.user.update({ where, data: { status } });
     await tx.session.deleteMany({ where: { userId: user.id } });
     if (status === "SUSPENDED") {
@@ -177,18 +193,22 @@ async function revokeSessions(req: Request, res: Response, status?: "ACTIVE" | "
     }
     await audit(req, status ? "auth.status" : "auth.sessions.revoke",
       { type: "User", id: user.id }, status ? { status } : undefined, tx);
-    return true;
+    return 204;
   });
-  if (!changed) return res.status(404).json({ error: "Account not available" });
+  if (result === 404) return res.status(404).json({ error: "Account not available" });
+  if (result === 409) return res.status(409).json({ error: "Account changed. Review the current account before confirming again." });
   res.status(204).end();
 }
 
 authRouter.post("/users/:id/status", authenticate, authorize("OWNER"), async (req, res, next) => {
-  try { await revokeSessions(req, res, statusInput.parse(req.body).status); }
+  try {
+    const { status, expected } = statusInput.parse(req.body);
+    await revokeSessions(req, res, expected, status);
+  }
   catch (err) { next(err); }
 });
 
 authRouter.post("/users/:id/revoke-sessions", authenticate, authorize("OWNER"), async (req, res, next) => {
-  try { await revokeSessions(req, res); }
+  try { await revokeSessions(req, res, revokeInput.parse(req.body ?? {}).expected); }
   catch (err) { next(err); }
 });

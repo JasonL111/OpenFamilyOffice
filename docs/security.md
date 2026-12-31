@@ -64,6 +64,14 @@ All sessions for that user and unused, unexpired invitations they issued are rev
 
 This policy assumes all roles may see household totals. Do not enroll external advisors if this is inappropriate. Reader grants are per user. A role or status change invalidates existing sessions. Access checks run on each new request. In-flight operations and files already downloaded cannot be recalled.
 
+### Confirm login account changes
+
+Only an owner can suspend, restore or sign out a non-owner account. Confirm the target email and role in **Members & Access**. Suspension ends sessions and expires pending invitations issued by that account. Before restoring access, review retained document grants in **Documents**. Restoration requires a fresh sign-in. Expired invitations stay expired. Signing out an active account leaves it eligible to sign in again.
+
+The web client sends the selected account's `email`, `role` and `status` in an `expected` object for both account status changes and session revocation. The server compares those fields under a row lock. On HTTP 409, review the refreshed account before confirming any further action. Older clients that omit the entire object still use the previous contract. Upgrade the API before the web client to enable the check.
+
+If an account list read fails, **Retry accounts** reloads the directory. It never replays the change. If a write response is lost, check the current account and audit events before retrying. A later sign-out can affect sessions created in the meantime.
+
 ### Personal sessions
 
 Open **Sessions** to see when your current session expires and how many other active sessions you have. A single device may have several sessions. Tabs sharing a cookie use the same session. The page refreshes after successful session checks, or you can select **Refresh**.
