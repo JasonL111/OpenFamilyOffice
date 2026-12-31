@@ -3,6 +3,7 @@ import { Router, type Request, type RequestHandler, type Response } from "expres
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import multer from "multer";
+import type { SessionIdentity } from "../../auth/session.js";
 import { prisma } from "../../db.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
@@ -11,7 +12,8 @@ import { clean, detectType, uploadLimit } from "./inspection.js";
 import { readDocument, remove, store } from "./storage.js";
 
 export const documentsRouter = Router();
-documentsRouter.use(authenticate, authorize("OWNER", "ADMIN", "ADVISOR", "MEMBER"));
+const vaultRoles = ["OWNER", "ADMIN", "ADVISOR", "MEMBER"];
+documentsRouter.use(authenticate, authorize(...vaultRoles));
 
 // Multipart counts UTF-8 bytes. A UTF-16 code unit in a valid title needs at most three.
 const titleLimit = 180;
@@ -67,8 +69,9 @@ const grants = z.object({
 }).strict();
 const summary = { id: true, title: true, category: true, createdAt: true, updatedAt: true };
 
-function visibility(req: Request): Prisma.DocumentWhereInput {
-  const { householdId, role, sub } = req.session!;
+// Authentication and the vault role gate apply separately. A stored grant
+// can still be relevant to a review when its holder cannot enter the vault.
+function relatedDocuments({ householdId, role, sub }: SessionIdentity): Prisma.DocumentWhereInput {
   const scope = { householdId, encryptionVersion: 1 };
   if (role === "OWNER" || role === "ADMIN") return scope;
   const granted = { readerIds: { has: sub } };
@@ -80,11 +83,45 @@ documentsRouter.get("/", async (req, res, next) => {
   try {
     const manager = ["OWNER", "ADMIN"].includes(req.session!.role);
     const docs = await prisma.document.findMany({
-      where: visibility(req),
+      where: relatedDocuments(req.session!),
       select: { ...summary, readerIds: manager, uploadedById: manager },
       orderBy: { createdAt: "desc" },
     });
     res.json(docs);
+  } catch (e) {
+    next(e);
+  }
+});
+
+documentsRouter.get("/access-review/:userId", authorize("OWNER", "ADMIN"), async (req, res, next) => {
+  try {
+    const { householdId } = req.session!;
+    const review = await prisma.$transaction(async tx => {
+      const reader = await tx.user.findFirst({
+        where: { householdId, id: req.params.userId },
+        select: { id: true, email: true, role: true, status: true },
+      });
+      if (!reader) return null;
+      const { role, id: sub } = reader;
+      const rows = await tx.document.findMany({
+        where: relatedDocuments({ householdId, role, sub }),
+        select: { id: true, title: true, category: true, createdAt: true, uploadedById: true, readerIds: true },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      });
+      return { reader, rows };
+    }, { isolationLevel: "RepeatableRead" });
+    if (!review) return res.status(404).json({ error: "Account not found" });
+    const { reader, rows } = review;
+    const allowed = reader.status === "ACTIVE" && vaultRoles.includes(reader.role);
+    res.json({
+      reader,
+      documents: rows.map(({ uploadedById, readerIds, ...doc }) => ({
+        ...doc, allowed,
+        viaRole: reader.role === "OWNER" || reader.role === "ADMIN",
+        viaUpload: reader.role === "ADVISOR" && reader.id === uploadedById,
+        granted: readerIds.includes(reader.id),
+      })),
+    });
   } catch (e) {
     next(e);
   }
@@ -181,7 +218,7 @@ documentsRouter.post("/:id/readers", authorize("OWNER", "ADMIN"), async (req, re
 
 documentsRouter.head("/:id/download", (_req, res) => res.sendStatus(405));
 documentsRouter.get("/:id/download", transfer("download", async (req, res) => {
-  const doc = await prisma.document.findFirst({ where: { ...visibility(req), id: req.params.id } });
+  const doc = await prisma.document.findFirst({ where: { ...relatedDocuments(req.session!), id: req.params.id } });
   if (!doc) return res.status(404).json({ error: "Document not found" });
   const target = { type: "Document", id: doc.id };
   await audit(req, "document.download.requested", target);
