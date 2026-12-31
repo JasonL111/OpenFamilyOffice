@@ -12,6 +12,18 @@ Plan a maintenance window. Stop all writers and turn off the old web/API contain
 6. Follow the [vault migration guide](vault.md). Older volumes may be root-owned. Grant only the API user (UID 1000 in the pinned image) access, including read access to legacy files and write access to the directory. Check any user namespace mappings. Do not make the directory world-readable. Keep the original files until recovery tests pass.
 7. Start web privately. Verify HTTPS, MFA, logout, suspension, history totals, document grants, scanner updates, audit forwarding and backups. Reissue invitations only to approved, verified recipients. Confirm access with the family principal before opening traffic.
 
+## Offline password rotation
+
+Use a trusted terminal after verifying the account owner and obtaining the required operator approvals. This command changes only an existing local password. The new password must be at least 12 characters and no more than 72 UTF-8 bytes. Avoid logging stdin or using a command-line password.
+
+```bash
+read -rsp 'New password: ' password
+printf '%s\n' "$password" | docker compose exec -T api node dist/auth/bootstrap.js --reset-password verified@example.org
+unset password
+```
+
+All sessions for that user and unused, unexpired invitations they issued are revoked in the same transaction as the password change and the `auth.password.reset` event. The command preserves the role, suspension state, MFA secret and counter. It cannot enable password login on a federated-only account. Reissue invitations individually after review. Reset a lost authenticator separately with the MFA command above.
+
 ## Access and API changes
 
 | Operation | OWNER | ADMIN | ADVISOR | MEMBER | VIEWER |
@@ -29,13 +41,27 @@ This policy assumes all roles may see household totals. Do not enroll external a
 
 The invitation link carries a single-use credential in its URL fragment. Give it only to the verified owner of the invited email address. The server checks the supplied address against the invitation and cannot independently verify the recipient's mailbox. Invitations expire within 24 hours. No mail delivery is configured. Shared devices must sign out. Password login limits apply per process (10 failures per normalized email and 40 attempts per IP over 15 minutes across authentication routes). Use shared limits and trusted client IP handling before adding replicas or additional proxies.
 
-Send decimal strings for amounts and quantities. Safe whole numbers are accepted. The server rejects excess precision rather than relying on storage rounding. Net worth values use decimal strings and include currency and a partial flag for missing valuations. Allocation returns `{currency, byClass}`. Mixed currencies or missing allocation prices return HTTP 409. There is no FX conversion. Use the household base currency with two decimal places. The default is USD. Reconcile missing valuations and prices before formal reporting.
+Send decimal strings for amounts and quantities. Safe whole numbers are accepted. The server rejects excess precision rather than relying on storage rounding. Net worth values use decimal strings and include currency and a partial flag for missing valuations. Each history point also has a partial flag. It stays true until every current account has a recorded valuation at or before that UTC date. This conservative definition can mark periods before an account opened as partial. It does not measure valuation freshness. Allocation returns `{currency, byClass}`. Mixed currencies or missing allocation prices return HTTP 409. There is no FX conversion. Use the household base currency with two decimal places. The default is USD. Reconcile missing valuations and prices before formal reporting.
 
 ## Operations
 
 - Keep infrastructure backups and independent copies of both keys, protected separately. Losing a key can permanently prevent recovery. Standalone API deployments can mount key files using VAULT_KEY_FILE and MFA_KEY_FILE. Do not replace active encryption keys without a tested re-encryption procedure.
 - Monitor TLS expiry, service health, disk quotas, PostgreSQL, ClamAV updates and failed authentication events. Never disable TLS verification. With a private build CA, pass the trusted PEM bundle as a BuildKit secret named build_ca. Configure the scanner trust store separately if a proxy is in use. Keep the private scanner network isolated.
 - Business changes and their audit events share database transactions. Runtime database grants prevent updates or deletions of audit rows by the API. Protect database administrator access. Unknown login attempts go to structured stderr. Capture stderr independently. A requested download without a terminal event can indicate interruption or a logging failure. Investigate rather than assuming success.
-- To enable off-host archival, provision an approved HTTPS endpoint and run `ops/audit.sql` with psql as database owner and a fresh AUDIT_DB_PASSWORD in the environment. Use the fo_audit database URL and a separate bearer credential in a scheduled worker. Run `node apps/api/dist/audit-export.js` with DATABASE_URL, AUDIT_URL and AUDIT_TOKEN in that worker only. Keep keys for the API out of the worker. Nothing is sent by default. Each run sends at most 100 records, oldest first, and expects durable 2xx acknowledgement. Deduplicate by event ID. Monitor job failures and pending event age, retry on the next run and alert if the backlog grows. Keep the receiver append-only with retention policies appropriate to the jurisdiction.
+- To enable off-host archival, provision an approved HTTPS endpoint and run `ops/audit.sql` with psql as database owner and a fresh AUDIT_DB_PASSWORD in the environment. Use the fo_audit database URL and a separate bearer credential in a scheduled worker. Run `node apps/api/dist/audit-export.js` with DATABASE_URL, AUDIT_URL and AUDIT_TOKEN in that worker only. Keep keys for the API out of the worker. Nothing is sent by default. After applying the audit rejection migration, rerun `ops/audit.sql` as database owner with the existing worker password before restarting the worker. Each run sends up to 100 records and expects durable 2xx acknowledgement. The worker reserves up to 20 slots for previously rejected records, rotating by oldest attempt. HTTP 400, 413, 415 and 422 are handled per record. Other failures (including HTTP 429 and service outages) stop the run. Individual rejections produce a nonzero exit after the batch. The next scheduled run retries pending events. Run one worker at a time. Deduplicate by event ID. Monitor job failures and pending event age, retry on the next run and alert if the backlog grows. Keep the receiver append-only with retention policies appropriate to the jurisdiction.
 - Test isolated restores on a schedule. Reconcile counts and totals, verify document decryption and grants, invalidate restored sessions and outstanding invitations, check MFA state against personnel records and review audit receipts against the independent archive. Measure recovery time and data loss against approved targets.
 - Rebuild from the frozen lockfile and review image digests, OS package advisories and application advisories before release. Generate an SBOM for the actual runtime image. The JavaScript dependency audit alone does not cover system packages.
+
+### Audit delivery monitoring
+
+The separate worker records the most recent rejection status and attempt count without logging the response body. A receipt marks delivery even if a prior rejection row remains. Use this query under the audit role to monitor unresolved delivery by status. A null status indicates an event without a recorded rejection.
+
+```sql
+SELECT r."lastStatus", count(*) AS pending, min(e."createdAt") AS oldest,
+       max(r."attempts") AS max_attempts
+FROM "AuditLog" e
+LEFT JOIN "AuditReceipt" a ON a."eventId" = e.id
+LEFT JOIN "AuditRejection" r ON r."eventId" = e.id
+WHERE a."eventId" IS NULL
+GROUP BY r."lastStatus";
+```

@@ -32,8 +32,9 @@ function Sparkline({ data }: { data: NetWorthHistoryPoint[] }) {
       ))}
       <polyline points={points} fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinejoin="round" />
       {data.map((d, i) => (
-        <circle key={d.date} cx={x(i)} cy={y(values[i])} r={3} fill="var(--accent)">
-          <title>{d.date} · {formatAmount(d.netWorth, d.currency)}</title>
+        <circle key={d.date} cx={x(i)} cy={y(values[i])} r={3}
+          stroke="var(--accent)" fill={d.partial ? "var(--surface)" : "var(--accent)"}>
+          <title>{d.date} · {formatAmount(d.netWorth, d.currency)}{d.partial && " (partial)"}</title>
         </circle>
       ))}
       <text x={left} y={202} fill="var(--muted)" fontSize={11}>{data[0].date}</text>
@@ -79,6 +80,9 @@ export default function Dashboard() {
           <div className="label" style={{ marginBottom: 12 }}>
             Net worth over time ({history[0].currency})
           </div>
+          {history.some(point => point.partial) && (
+            <p>Hollow points show partial totals. They exclude accounts with no valuation on or before that date.</p>
+          )}
           <Sparkline data={history} />
         </div>
       )}

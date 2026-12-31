@@ -14,6 +14,13 @@ async function migrate() {
   if (purge && await prisma.document.count({ where: { encryptionVersion: { not: 1 } } })) {
     throw new Error("Complete vault:migrate before purging");
   }
+  // Validate the complete vault before the first deletion. Re-read and
+  // compare each pair again during removal. The service must be offline.
+  if (purge) await walk("preflight");
+  console.log(await walk(purge ? "purge" : "convert"));
+}
+
+async function walk(mode: "convert" | "preflight" | "purge") {
   let cursor: string | undefined;
   let converted = 0, removed = 0, verified = 0;
   for (;;) {
@@ -25,7 +32,7 @@ async function migrate() {
     if (!batch.length) break;
     for (const item of batch) {
       cursor = item.id;
-      if (item.encryptionVersion === 0 && !purge) {
+      if (item.encryptionVersion === 0 && mode === "convert") {
         const old = await readDocument(item, true);
         if (!await clean(old)) throw new Error("File rejected by malware scanner");
         try {
@@ -47,13 +54,13 @@ async function migrate() {
         converted++;
       } else if (item.encryptionVersion === 1) {
         const bytes = await readDocument(item);
-        if (purge) {
+        if (mode !== "convert") {
           const old = await readDocument(item, true).catch((err: NodeJS.ErrnoException) => {
             if (err.code === "ENOENT") return null;
             throw err;
           });
-          if (old) {
-            if (!bytes.equals(old)) throw new Error("Original does not match encrypted copy");
+          if (old && !bytes.equals(old)) throw new Error("Original does not match encrypted copy");
+          if (old && mode === "purge") {
             await prisma.auditLog.create({ data: {
               householdId: item.householdId, action: "document.purge.requested",
               targetType: "Document", targetId: item.id,
@@ -68,7 +75,7 @@ async function migrate() {
       verified++;
     }
   }
-  console.log({ verified, converted, removed });
+  return { verified, converted, removed };
 }
 
 migrate().catch((err) => {

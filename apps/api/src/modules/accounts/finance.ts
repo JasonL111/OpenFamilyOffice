@@ -68,8 +68,14 @@ export function netWorth(currency: string, accounts: SummaryAccount[]) {
 // valuations are ascending per account, so each UTC day ends on its last value.
 export function netWorthHistory(currency: string, accounts: SummaryAccount[]) {
   const changes = new Map<string, Prisma.Decimal>();
+  // A day is complete once every account has had at least one valuation.
+  let firstCompleteDay = "";
+  let missingValuation = false;
   for (const account of accounts) {
     checkCurrency(currency, account.currency);
+    const firstDay = account.valuations[0]?.date.toISOString().slice(0, 10);
+    if (!firstDay) missingValuation = true;
+    else if (firstDay > firstCompleteDay) firstCompleteDay = firstDay;
     let previous = new Decimal(0);
     for (const snapshot of account.valuations) {
       checkCurrency(currency, snapshot.currency);
@@ -84,6 +90,7 @@ export function netWorthHistory(currency: string, accounts: SummaryAccount[]) {
   let total = new Decimal(0);
   return [...changes.keys()].sort().map(date => {
     total = total.plus(changes.get(date)!);
-    return { date, netWorth: total.toFixed(2), currency };
+    const partial = missingValuation || date < firstCompleteDay;
+    return { date, netWorth: total.toFixed(2), currency, partial };
   });
 }

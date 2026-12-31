@@ -27,7 +27,7 @@ Each document has an independent random data key. AES-256-GCM protects both the 
    ```
 
 4. Stop on any error. Investigate rejected content in quarantine. For an interrupted write, preserve both the UUID original and its corresponding `.v1` file. Verify the original against backup before moving a partial copy aside. Rerun with the same key. The tool does not overwrite existing encrypted files.
-5. Rehearse restoring a fresh encrypted backup in isolation. Verify counts, grants and representative downloads. Only after approval, remove matching unencrypted originals with the following explicit step. It verifies each encrypted copy against its original again before deletion.
+5. Rehearse restoring a fresh encrypted backup in isolation. Verify counts, grants and representative downloads. Only after approval, remove matching unencrypted originals with the following explicit step. The first pass authenticates all encrypted files and compares every available original. A mismatch stops the process before any file is removed. The second pass verifies each pair again immediately before removal. Keep the vault offline until completion. Filesystem changes are not transactional, so an outage during this second pass can still leave a partial cleanup. After correcting the interruption, rerun the same command with the same key and backup in place.
 
    ```sh
    docker compose run --rm api node dist/modules/documents/migrate.js --purge-legacy

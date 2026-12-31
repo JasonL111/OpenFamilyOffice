@@ -59,13 +59,16 @@ test("household, role, financial precision, reporting, and audit controls", asyn
   await admin.post(bankPath, { ...valuation, value: "0.001" }).expect(400);
   await admin.post(bankPath, valuation).expect(201);
   assert.equal((await admin.get("/accounts/net-worth")).body.partial, true);
+  assert.deepEqual((await admin.get("/accounts/net-worth/history").expect(200)).body, [
+    { date: "2026-03-01", netWorth: valuation.value, currency: "CNY", partial: true },
+  ]);
   await owner.post(`/accounts/${loan.body.id}/valuations`, { date: "2026-03-02", value: "-0.01" }).expect(201);
   await owner.post(bankPath, { date: "2026-03-03", value: "3.12" }).expect(201);
   await owner.post(bankPath, { date: "2026-03-03T13:00:00Z", value: "1.23" }).expect(201);
   assert.deepEqual((await owner.get("/accounts/net-worth/history")).body, [
-    { date: "2026-03-01", netWorth: valuation.value, currency: "CNY" },
-    { date: "2026-03-02", netWorth: "900719925474099123456789.11", currency: "CNY" },
-    { date: "2026-03-03", netWorth: "1.22", currency: "CNY" },
+    { date: "2026-03-01", netWorth: valuation.value, currency: "CNY", partial: true },
+    { date: "2026-03-02", netWorth: "900719925474099123456789.11", currency: "CNY", partial: false },
+    { date: "2026-03-03", netWorth: "1.22", currency: "CNY", partial: false },
   ]);
   for (const role of ["MEMBER", "ADVISOR", "VIEWER"] as const) {
     const limited = await actor(a.id, role);

@@ -5,7 +5,7 @@ import test from "node:test";
 import { PrismaClient } from "@prisma/client";
 import { config } from "../src/config.js";
 import { openSecret } from "../src/auth/mfa.js";
-import { issueSession } from "../src/auth/session.js";
+import { issueSession, randomToken, tokenHash } from "../src/auth/session.js";
 import { verifyPassword } from "../src/auth/password.js";
 
 test("offline bootstrap creates one owner and MFA reset revokes active sessions", async t => {
@@ -46,4 +46,54 @@ test("offline bootstrap creates one owner and MFA reset revokes active sessions"
   assert(newSecret !== secret && reset.stdout.includes(newSecret));
   assert.equal(await db.session.count(), 0);
   assert.equal(await db.auditLog.count(), 2);
+
+  await t.test("password reset preserves identity and MFA, revoking only the issuer's outstanding access", async () => {
+    const { householdId } = owner;
+    const before = await db.user.update({
+      where: { email }, data: { mfaLastStep: 12345, status: "SUSPENDED", role: "ADMIN" },
+    });
+    const other = await db.user.create({
+      data: { householdId, email: randomUUID() + "@example.org", role: "ADMIN" },
+    });
+    // Even stale rows for a suspended user must be removed without reactivating it.
+    for (const user of [before, before, other]) {
+      await issueSession(db, { sub: user.id, role: user.role, householdId });
+    }
+    const expiresAt = new Date(Date.now() + 3600_000);
+    const invite = (createdById: string, usedAt: Date | null = null) => db.inviteToken.create({
+      data: {
+        createdById, householdId, email: randomUUID() + "@example.org",
+        tokenHash: tokenHash(randomToken()), expiresAt, usedAt,
+      },
+    });
+    const pending = await invite(owner.id);
+    const used = await invite(owner.id, new Date());
+    const unrelated = await invite(other.id);
+    const args = ["--reset-password", email];
+    assert.equal(run(args, "short\n").status, 1);
+    assert.equal(await db.session.count(), 3);
+
+    const replacement = randomUUID();
+    const result = run(args, replacement + "\n");
+    assert.equal(result.status, 0, result.stderr);
+    for (const value of [replacement, newSecret]) {
+      assert(!result.stdout.includes(value) && !result.stderr.includes(value));
+    }
+    const after = await db.user.findUniqueOrThrow({ where: { email } });
+    assert(await verifyPassword(replacement, after.passwordHash!));
+    assert(!await verifyPassword(password, after.passwordHash!));
+    assert.equal(after.role, before.role);
+    assert.equal(after.status, before.status);
+    assert.equal(after.mfaSecret, before.mfaSecret);
+    assert.equal(after.mfaLastStep, before.mfaLastStep);
+    assert.equal(await db.session.count({ where: { userId: owner.id } }), 0);
+    assert.equal(await db.session.count({ where: { userId: other.id } }), 1);
+    const readInvite = (id: string) => db.inviteToken.findUniqueOrThrow({ where: { id } });
+    assert((await readInvite(pending.id)).expiresAt <= new Date());
+    assert.deepEqual(await readInvite(used.id), used);
+    assert.deepEqual(await readInvite(unrelated.id), unrelated);
+    assert.equal(await db.auditLog.count({
+      where: { householdId, action: "auth.password.reset", targetType: "User", targetId: owner.id },
+    }), 1);
+  });
 });

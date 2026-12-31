@@ -36,6 +36,7 @@ export interface NetWorthHistoryPoint {
   date: string;
   netWorth: string;
   currency: string;
+  partial: boolean;
 }
 
 export function formatAmount(value: string, currency: string) {
