@@ -8,6 +8,10 @@ When an account has no valuation, the dashboard excludes it from the current tot
 
 The count reflects the last successful account list read. If a save succeeds but the list cannot refresh, use **Retry account list** to reload without resubmitting. Earlier dates on the chart can still be partial if they precede an account’s first valuation.
 
+## Check an earlier account balance
+
+Owners and administrators can open **Accounts** and select **History** on an account. Use **Older** and **Newer** to review the recorded amounts and UTC times. **Refresh history** returns to the latest page. History shows the current amount at each timestamp. If you enter the same date twice in the form, the second amount replaces the first at midnight UTC. A later balance on that day still determines the closing value.
+
 ## Production Compose
 
 Use a dedicated host with encrypted storage, Docker Compose v2, a trusted TLS certificate, a private management channel and time synchronization. The examples use Bash. Build from the repository root.

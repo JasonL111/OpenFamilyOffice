@@ -123,6 +123,37 @@ accountsRouter.get("/net-worth/snapshot", async (req, res, next) => {
   }
 });
 
+const historyPageSize = 25;
+const historyQuery = z.object({
+  before: z.string().datetime({ precision: 3 }).transform(value => new Date(value)).optional(),
+}).strict();
+
+accountsRouter.get("/:id/valuations", managers, async (req, res, next) => {
+  try {
+    const { before } = historyQuery.parse(req.query);
+    const rows = await prisma.$transaction(async tx => {
+      const account = await tx.account.findFirst({
+        where: { id: req.params.id, householdId: req.session!.householdId },
+        select: { id: true },
+      });
+      if (!account) throw new FinanceError(404, "Account not found");
+      // Account and timestamp form a unique key. An exclusive boundary keeps
+      // an insertion at the top from repeating the previous page's last row.
+      return tx.valuation.findMany({
+        where: { accountId: account.id, date: before ? { lt: before } : undefined },
+        select: { date: true, value: true, currency: true },
+        orderBy: { date: "desc" }, take: historyPageSize + 1,
+      });
+    }, { isolationLevel: "RepeatableRead" });
+    res.json({
+      valuations: rows.slice(0, historyPageSize).map(v => ({ ...v, value: v.value.toFixed(2) })),
+      nextBefore: rows.length > historyPageSize ? rows[historyPageSize - 1].date : null,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
 const valuationInput = z.object({
   // The timestamp is part of the upsert key. Both JS Date and TIMESTAMP(3)
   // store milliseconds, so only trailing zeros may follow the third digit.
