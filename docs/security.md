@@ -1,5 +1,19 @@
 # Deployment and upgrade controls
 
+## Financial data preflight
+
+For existing databases, stop traffic, imports and other writers. Take a verified, encrypted backup of the database, role definitions and document volume together. Keep keys separately. Rehearse the upgrade on an isolated restore. Run the check below from the repository root on the restore, then on the target database before applying migrations. Point `psql` at the application schema with a role that can read all four financial tables. The restricted `fo_runtime` role lacks read access to transactions.
+
+```sh
+psql -X -f ops/check-financial-values.sql
+```
+
+The [read-only check](../ops/check-financial-values.sql) counts affected rows per table. A nonzero exit means stop. Keep the original backup, reconcile exceptions against source records with the data owner and recheck the corrected data before upgrading. Never infer a zero or delete a record to pass validation.
+
+Allow time for table scans and exclusive locks during migration `20261231010000_finite_financial_values`. It validates holdings, transactions, prices and valuations in one transaction. It preserves nullable fields and signed amounts. If migration fails, keep traffic offline. Verify rollback of this migration and the status of any earlier migrations separately. After fixing the cause and verifying rollback, use Prisma's failed migration recovery procedure with `migrate resolve --rolled-back` before retrying. Never mark an incomplete migration as applied.
+
+With Compose, rebuild the images and check that both migration and grants jobs succeeded before reopening the API and web service. Verify totals against source records. The financial constraints alone require no changes to MFA or stored files.
+
 ## Upgrade from the JWT version
 
 Plan a maintenance window. Stop all writers and turn off the old web/API containers before upgrading. Keep the original Compose project name so the same volumes are mounted. Never run the old and new APIs against one database.
