@@ -43,6 +43,12 @@ The invitation link carries a single-use credential in its URL fragment. Give it
 
 Send decimal strings for amounts and quantities. Safe whole numbers are accepted. The server rejects excess precision rather than relying on storage rounding. Net worth values use decimal strings and include currency and a partial flag for missing valuations. Each history point also has a partial flag. It stays true until every current account has a recorded valuation at or before that UTC date. This conservative definition can mark periods before an account opened as partial. It does not measure valuation freshness. Allocation returns `{currency, byClass}`. Mixed currencies or missing allocation prices return HTTP 409. There is no FX conversion. Use the household base currency with two decimal places. The default is USD. Reconcile missing valuations and prices before formal reporting.
 
+### Recording account valuations
+
+Use a calendar date (midnight UTC) or a UTC timestamp ending in `Z`. Timestamps must be exact to the millisecond. Additional fractional digits are accepted only when all are zero. For example, `12:30:00.123000Z` and `12:30:00.123Z` denote the same time. The API rejects nonzero sub-millisecond precision with HTTP 400 before writing anything. Review source timestamps before importing. Truncating multiple observations to the same millisecond can replace an earlier observation.
+
+Saving at an existing timestamp revises that account's value. The web form records midnight UTC. A later observation on the same UTC day remains the latest value and determines that day's closing balance.
+
 ## Operations
 
 - Keep infrastructure backups and independent copies of both keys, protected separately. Losing a key can permanently prevent recovery. Standalone API deployments can mount key files using VAULT_KEY_FILE and MFA_KEY_FILE. Do not replace active encryption keys without a tested re-encryption procedure.

@@ -117,3 +117,42 @@ test("household, role, financial precision, reporting, and audit controls", asyn
   await prisma.instrument.update({ where: { id: position.instrumentId }, data: { currency: "USD" } });
   await admin.get("/portfolio/allocation").expect(409);
 });
+
+test("valuations preserve distinct milliseconds and report the last balance of each UTC day", async () => {
+  assert.equal(config.env, "test");
+  const { id: householdId } = await prisma.household.create({ data: { name: "UTC balances", baseCurrency: "USD" } });
+  const owner = await actor(householdId, "OWNER");
+  const account = await owner.post("/accounts", { name: "Cash", type: "BANK" }).expect(201);
+  const accountId = account.body.id;
+  const save = (date: string, value: string) => owner.post(`/accounts/${accountId}/valuations`, { date, value });
+  const count = () => prisma.valuation.count({ where: { accountId } });
+  const audits = () => prisma.auditLog.count({ where: { householdId, targetId: accountId, action: "valuation.upsert" } });
+  const first = await save("2024-02-29T23:59:59.123Z", "10.01").expect(201);
+  await save("2024-02-29T23:59:59.123001Z", "99.99").expect(400);
+  assert.equal(await count(), 1);
+  assert.equal(await audits(), 1);
+  const original = await prisma.valuation.findUniqueOrThrow({ where: { id: first.body.id } });
+  assert.equal(original.value.toFixed(2), "10.01");
+
+  const revision = await save("2024-02-29T23:59:59.123000Z", "11.02").expect(201);
+  assert.equal(revision.body.id, first.body.id);
+  assert.equal(revision.body.value, "11.02");
+  const newer = await save("2024-02-29T23:59:59.124Z", "12.03").expect(201);
+  assert.notEqual(newer.body.id, first.body.id);
+  const backfill = await save("2024-02-29", "5.00").expect(201);
+  assert.equal(backfill.body.date, "2024-02-29T00:00:00.000Z");
+  assert.equal(await count(), 3);
+
+  const checkReports = async (points: [string, string][]) => {
+    const value = points[points.length - 1][1];
+    const [row] = (await owner.get("/accounts").expect(200)).body;
+    assert.equal(row.valuations[0].value, value);
+    assert.equal((await owner.get("/accounts/net-worth").expect(200)).body.netWorth, value);
+    const history = (await owner.get("/accounts/net-worth/history").expect(200)).body;
+    assert.deepEqual(history, points.map(([date, netWorth]) => ({ date, netWorth, currency: "USD", partial: false })));
+  };
+  await checkReports([["2024-02-29", "12.03"]]);
+  await save("2024-03-01T00:00:00Z", "14.05").expect(201);
+  await checkReports([["2024-02-29", "12.03"], ["2024-03-01", "14.05"]]);
+  assert.equal(await audits(), 5);
+});

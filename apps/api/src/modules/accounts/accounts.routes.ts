@@ -106,7 +106,11 @@ accountsRouter.get("/net-worth/history", async (req, res, next) => {
 });
 
 const valuationInput = z.object({
-  date: z.union([z.string().date(), z.string().datetime()]).transform(s => new Date(s)),
+  // The timestamp is part of the upsert key. Both JS Date and TIMESTAMP(3)
+  // store milliseconds, so only trailing zeros may follow the third digit.
+  date: z.union([z.string().date(), z.string().datetime()])
+    .refine(s => !/\.\d{3}0*[1-9]/.test(s), "Valuation time must be exact to the millisecond")
+    .transform(s => new Date(s)),
   value: amount,
   currency: currencyCode.optional(),
 }).strict();
