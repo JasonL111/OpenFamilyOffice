@@ -1,87 +1,63 @@
-# Family Office (self-hosted)
+# OpenFamilyOffice
 
-A self-hosted platform for managing a family's wealth: net worth tracking,
-investment portfolio, a document vault, and members with role-based access.
-Your data stays on your own server.
+Self-hosted family wealth dashboard, accounts, portfolio, documents and members. React and Express use a same-origin API, PostgreSQL, Prisma, bcrypt passwords and revocable 8-hour sessions. Treat financial and legal data as confidential. Review the [security and upgrade guide](docs/security.md) and [vault runbook](docs/vault.md) before connecting real data.
 
-> **Status: skeleton.** The architecture, data model, auth, and one fully
-> worked module (Accounts / Net Worth) are in place. Other modules have working
-> read endpoints and clearly marked `TODO`s where logic goes next.
+## Production Compose
 
-## Stack
+Use a dedicated host with encrypted storage, Docker Compose v2, a trusted TLS certificate, a private management channel and time synchronization. The examples use Bash. Build from the repository root.
 
-- **Monorepo** — pnpm workspaces (`apps/*`, `packages/*`)
-- **API** — Express + TypeScript, Prisma ORM
-- **Web** — React + Vite + TypeScript
-- **Database** — PostgreSQL
-- **Auth** — local accounts, bcrypt + JWT in an httpOnly cookie. Designed to
-  add OIDC/SSO later without a rewrite (`User.oidcSubject` is reserved).
-- **Deploy** — Docker Compose (db + api + web)
+1. Set restrictive file permissions with `umask 077`. For a new installation, copy `.env.example` to `.env`. Generate two **different** database passwords with `openssl rand -hex 32` and two independent encryption keys with `openssl rand -base64 32`. Store keys separately in a secret manager. Keep them stable across restarts, upgrades and restores. Compose passes them as environment variables, so restrict Docker access.
+2. Put the certificate chain and private key in `secrets/fullchain.pem` and `secrets/privkey.pem`. Set `WEB_ORIGIN` to the exact public HTTPS origin without a trailing slash. Only loopback port 8443 is published by default. Set `WEB_BIND` to an approved private interface when required and restrict access with a firewall. The bundled nginx is the single trusted proxy. No direct API, scanner or database ports are published.
+3. Start the database, scanner and API. Compose runs migrations and configures a restricted database role before starting the API.
 
-## Layout
+   ```sh
+   docker compose config -q
+   docker compose build
+   docker compose up -d api
+   docker compose ps -a
+   ```
 
-```
-apps/
-  api/    Express backend
-    prisma/schema.prisma   <- the domain model. Read this first.
-    src/
-      auth/                JWT + password helpers
-      middleware/          authenticate, authorize (RBAC), audit, error
-      modules/
-        auth/              register / login / logout / me  (DONE)
-        accounts/          net worth + valuations          (WORKED EXAMPLE)
-        portfolio/         holdings + allocation            (perf = TODO)
-        documents/         upload / list / download         (encryption = TODO)
-        members/           list / create                    (invites = TODO)
-  web/    React frontend (dashboard, portfolio, documents, members)
-packages/
-  shared/ TypeScript types shared by both ends
-```
+4. On an **empty** installation create the first owner once from a trusted terminal. Use a new password of at least 12 characters and at most 72 UTF-8 bytes. Record the printed TOTP key directly in the owner's authenticator (6 digits, 30 seconds). Keep terminal output private.
 
-## Run with Docker (recommended)
+   ```bash
+   read -rsp 'Owner password: ' password
+   printf '%s\n' "$password" | docker compose exec -T api node dist/auth/bootstrap.js owner@example.org
+   unset password
+   docker compose up -d web
+   ```
+
+5. Sign in over HTTPS with the owner's password and authenticator code. Invite users from Members. Verify each recipient and deliver their single-use invitation privately. Ensure ClamAV has current signatures before allowing uploads. Check backups, alerting, permissions and end-to-end access with synthetic records.
+
+## Existing installation
+
+**Do not bootstrap again.** Back up and stop traffic first. Read the [upgrade procedure](docs/security.md#upgrade-from-the-jwt-version). Previous sessions and invitations expire, privileged users require enrollment, and existing files require an offline migration. This update also changes the money API.
+
+## Local development and regression tests
+
+Use Node 24, pnpm 10.34.11 and a private PostgreSQL 16 instance. For local development supply a separate database and keys. Put persistent local values in an untracked `apps/api/.env` or export them to the process. The example generates keys for a throwaway install only.
 
 ```bash
-cp .env.example .env
-# edit .env: set POSTGRES_PASSWORD and a strong JWT_SECRET
-#   openssl rand -base64 48
-docker compose up -d --build
+npm install --global pnpm@10.34.11
+pnpm install --frozen-lockfile
+export DATABASE_URL='postgresql://user:password@localhost:5432/ofo_dev'
+export VAULT_KEY="$(openssl rand -base64 32)"
+export MFA_KEY="$(openssl rand -base64 32)"
+pnpm db:generate
+pnpm db:deploy
+pnpm build
+read -rsp 'Owner password: ' password
+printf '%s\n' "$password" | node apps/api/dist/auth/bootstrap.js owner@example.org
+unset password
+pnpm dev
 ```
 
-Open http://localhost:8080. The first account you register becomes the **OWNER**;
-registration is invite-only after that.
+Open http://localhost:5173. Development defaults to insecure cookies on localhost and skips malware scanning unless CLAMAV_HOST is set. Never use that profile with real data.
 
-## Run locally (dev)
+For tests provide a **separate disposable** database. The test runner generates temporary keys, a vault directory and isolated PostgreSQL schemas. Use a role with permission to create schemas.
 
-```bash
-pnpm install
-# start a Postgres (or: docker compose up -d db) and set DATABASE_URL in .env
-pnpm db:generate && pnpm db:migrate && pnpm db:seed
-pnpm dev          # api on :4000, web on :5173
+```sh
+export TEST_DATABASE_URL='postgresql://user:password@localhost:5432/ofo_test'
+pnpm test
+psql "$TEST_DATABASE_URL" -X -f ops/check-upgrade.sql
+pnpm audit
 ```
-
-Seed login: `owner@example.com` / `changeme123`.
-
-## The data model in one breath
-
-Everything is scoped to a **Household**. Money lives in **Accounts** owned by a
-**Member** (person) or an **Entity** (trust/company — model exists, UI is a later
-module). **Valuation** snapshots drive net-worth-over-time; **Transactions** +
-**Price** history drive portfolio performance. Every write should append an
-**AuditLog** row.
-
-## Where to go next
-
-1. **Net-worth-over-time chart** — you already store `Valuation` snapshots; add a
-   `GET /accounts/net-worth/history` endpoint and chart it.
-2. **Portfolio performance** — TWR / IRR from transactions + prices.
-3. **Document encryption at rest** — wrap file read/write in AES-256-GCM.
-4. **Member invites** — create an INVITED `User` linked to a `Member`, email a
-   one-time token.
-5. **Multi-currency** — net worth currently assumes one currency; add FX.
-6. **OIDC/SSO** — plug a second auth strategy alongside local accounts.
-
-## Security notes
-
-This handles sensitive financial and legal data. Before real use: enable HTTPS
-(set `COOKIE_SECURE=true`), encrypt documents at rest, take regular encrypted
-backups of the `db_data` and `doc_data` volumes, and keep registration locked.

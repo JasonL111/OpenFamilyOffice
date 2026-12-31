@@ -4,96 +4,124 @@ import { prisma } from "../../db.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { audit } from "../../middleware/audit.js";
+import { amount, checkCurrency, currencyCode, Decimal, FinanceError, financeErrors, quantity } from "../accounts/finance.js";
 
 export const portfolioRouter = Router();
 portfolioRouter.use(authenticate);
+const managers = authorize("OWNER", "ADMIN");
 
-// All holdings across the household's accounts, with instrument + account.
-portfolioRouter.get("/holdings", async (req, res, next) => {
+const holdingDetails = {
+  instrument: true,
+  account: { select: { id: true, name: true, currency: true } },
+} as const;
+
+portfolioRouter.get("/holdings", managers, async (req, res, next) => {
   try {
+    const { householdId } = req.session!;
     const holdings = await prisma.holding.findMany({
-      where: { account: { householdId: req.session!.householdId } },
-      include: { instrument: true, account: { select: { id: true, name: true } } },
+      where: { householdId, account: { householdId }, instrument: { householdId } },
+      include: holdingDetails,
     });
-    res.json(holdings);
+    res.json(holdings.map(h => ({ ...h, quantity: h.quantity.toFixed(), costBasis: h.costBasis?.toFixed(2) ?? null })));
   } catch (e) {
     next(e);
   }
 });
 
-// Create a holding: find-or-create the Instrument, then link it to an account.
-portfolioRouter.post("/holdings", authorize("OWNER", "ADMIN"), async (req, res, next) => {
+const holdingInput = z.object({
+  accountId: z.string().min(1),
+  instrumentName: z.string().trim().min(1).max(200),
+  symbol: z.string().trim().min(1).max(100).optional(),
+  assetClass: z.enum([
+    "EQUITY", "FIXED_INCOME", "FUND", "CASH",
+    "CRYPTO", "REAL_ESTATE", "PRIVATE", "COMMODITY", "OTHER",
+  ]),
+  quantity,
+  costBasis: amount.optional(),
+  currency: currencyCode.optional(),
+}).strict();
+
+portfolioRouter.post("/holdings", managers, async (req, res, next) => {
   try {
-    const body = z.object({
-      accountId: z.string().min(1),
-      instrumentName: z.string().min(1),
-      symbol: z.string().optional(),
-      assetClass: z.enum([
-        "EQUITY", "FIXED_INCOME", "FUND", "CASH",
-        "CRYPTO", "REAL_ESTATE", "PRIVATE", "COMMODITY", "OTHER",
-      ]),
-      quantity: z.number().positive(),
-      costBasis: z.number().optional(),
-    }).parse(req.body);
-
-    const account = await prisma.account.findFirst({
-      where: { id: body.accountId, householdId: req.session!.householdId },
-    });
-    if (!account) return res.status(404).json({ error: "Account not found" });
-
-    let instrument = await prisma.instrument.findFirst({
-      where: {
-        symbol: body.symbol ?? null,
-        assetClass: body.assetClass,
-      },
-    });
-    if (!instrument) {
-      instrument = await prisma.instrument.create({
-        data: {
-          name: body.instrumentName,
-          symbol: body.symbol,
-          assetClass: body.assetClass,
-        },
+    const body = holdingInput.parse(req.body);
+    const { householdId } = req.session!;
+    const holding = await prisma.$transaction(async tx => {
+      const account = await tx.account.findFirst({
+        where: { id: body.accountId, householdId },
+        select: { currency: true, household: { select: { baseCurrency: true } } },
       });
-    }
+      if (!account) throw new FinanceError(404, "Account not found");
+      checkCurrency(account.household.baseCurrency, account.currency, body.currency);
 
-    const holding = await prisma.holding.create({
-      data: {
-        accountId: body.accountId,
-        instrumentId: instrument.id,
-        quantity: body.quantity,
-        costBasis: body.costBasis,
-      },
-      include: { instrument: true, account: { select: { id: true, name: true } } },
+      // A missing ticker is not a shared identifier for private investments.
+      const { symbol, assetClass } = body;
+      const quote = { householdId, symbol, assetClass, name: body.instrumentName, currency: account.currency };
+      const instrument = symbol
+        ? await tx.instrument.upsert({
+            where: { householdId_symbol_assetClass: { householdId, symbol, assetClass } },
+            create: quote, update: {},
+          })
+        : await tx.instrument.create({ data: quote });
+      checkCurrency(account.household.baseCurrency, instrument.currency);
+
+      const created = await tx.holding.create({
+        data: {
+          householdId,
+          accountId: body.accountId,
+          instrumentId: instrument.id,
+          quantity: body.quantity,
+          costBasis: body.costBasis,
+        },
+        include: holdingDetails,
+      });
+      await audit(req, "holding.create", { type: "Holding", id: created.id }, undefined, tx);
+      return created;
     });
-
-    await audit(req, "holding.create", { type: "Holding", id: holding.id });
-    res.status(201).json(holding);
+    res.status(201).json({
+      ...holding,
+      quantity: holding.quantity.toFixed(),
+      costBasis: holding.costBasis?.toFixed(2) ?? null,
+    });
   } catch (e) {
     next(e);
   }
 });
 
-// Allocation by asset class (current value uses the latest Price per instrument).
-// TODO: time-weighted return (TWR) and money-weighted return (IRR) from
-//       Transactions + Price history. This is the heart of "performance" —
-//       build it next. See docs/PERFORMANCE.md (to be written).
+// Round once, after summing all priced positions in each class.
 portfolioRouter.get("/allocation", async (req, res, next) => {
   try {
+    const { householdId } = req.session!;
+    const { baseCurrency } = await prisma.household.findUniqueOrThrow({
+      where: { id: householdId }, select: { baseCurrency: true },
+    });
     const holdings = await prisma.holding.findMany({
-      where: { account: { householdId: req.session!.householdId } },
-      include: {
-        instrument: { include: { prices: { orderBy: { date: "desc" }, take: 1 } } },
+      where: { householdId, account: { householdId }, instrument: { householdId } },
+      select: {
+        quantity: true,
+        account: { select: { currency: true } },
+        instrument: {
+          select: {
+            currency: true, assetClass: true,
+            prices: { orderBy: { date: "desc" }, take: 1, select: { close: true } },
+          },
+        },
       },
     });
-    const byClass: Record<string, number> = {};
-    for (const h of holdings) {
-      const px = h.instrument.prices[0];
-      const value = px ? Number(h.quantity) * Number(px.close) : 0;
-      byClass[h.instrument.assetClass] = (byClass[h.instrument.assetClass] ?? 0) + value;
+    const totals = new Map<string, InstanceType<typeof Decimal>>();
+    for (const { instrument, account, quantity } of holdings) {
+      checkCurrency(baseCurrency, account.currency, instrument.currency);
+      const [price] = instrument.prices;
+      if (!price) throw new FinanceError(409, "Allocation unavailable until all holdings have prices.");
+      const value = new Decimal(quantity).times(price.close);
+      totals.set(instrument.assetClass, value.plus(totals.get(instrument.assetClass) ?? 0));
     }
-    res.json(byClass);
+    res.json({
+      currency: baseCurrency,
+      byClass: Object.fromEntries([...totals].map(([key, value]) => [key, value.toFixed(2)])),
+    });
   } catch (e) {
     next(e);
   }
 });
+
+portfolioRouter.use(financeErrors);

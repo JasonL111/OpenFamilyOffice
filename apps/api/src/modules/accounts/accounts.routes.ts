@@ -4,138 +4,136 @@ import { prisma } from "../../db.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { audit } from "../../middleware/audit.js";
+import {
+  amount, checkCurrency, currencyCode, FinanceError, financeErrors, netWorth, netWorthHistory,
+} from "./finance.js";
 
-// This module is the reference implementation. The other modules follow the
-// same shape: authenticate -> validate (zod) -> scope by householdId -> audit.
 export const accountsRouter = Router();
 accountsRouter.use(authenticate);
+const managers = authorize("OWNER", "ADMIN");
 
 const accountInput = z.object({
-  name: z.string().min(1),
+  name: z.string().trim().min(1).max(200),
   type: z.enum([
     "CASH", "BANK", "BROKERAGE", "RETIREMENT", "CRYPTO",
     "REAL_ESTATE", "PRIVATE_EQUITY", "LOAN", "OTHER",
   ]),
-  currency: z.string().length(3).default("USD"),
-  institution: z.string().optional(),
-  ownerMemberId: z.string().optional(),
-  ownerEntityId: z.string().optional(),
-});
+  currency: currencyCode.optional(),
+  institution: z.string().max(200).optional(),
+  ownerMemberId: z.string().min(1).optional(),
+  ownerEntityId: z.string().min(1).optional(),
+}).strict().refine(data => !(data.ownerMemberId && data.ownerEntityId), "Conflicting account owners");
 
-// List all accounts in the household, with their latest valuation.
-accountsRouter.get("/", async (req, res, next) => {
+accountsRouter.get("/", managers, async (req, res, next) => {
   try {
     const accounts = await prisma.account.findMany({
       where: { householdId: req.session!.householdId },
       include: { valuations: { orderBy: { date: "desc" }, take: 1 } },
       orderBy: { createdAt: "asc" },
     });
-    res.json(accounts);
+    res.json(accounts.map(account => ({
+      ...account,
+      valuations: account.valuations.map(v => ({ ...v, value: v.value.toFixed(2) })),
+    })));
   } catch (e) {
     next(e);
   }
 });
 
-accountsRouter.post("/", authorize("OWNER", "ADMIN"), async (req, res, next) => {
+accountsRouter.post("/", managers, async (req, res, next) => {
   try {
     const data = accountInput.parse(req.body);
-    const account = await prisma.account.create({
-      data: { ...data, householdId: req.session!.householdId },
+    const { householdId } = req.session!;
+    const account = await prisma.$transaction(async tx => {
+      const { baseCurrency } = await tx.household.findUniqueOrThrow({
+        where: { id: householdId }, select: { baseCurrency: true },
+      });
+      checkCurrency(baseCurrency, data.currency);
+      if (data.ownerMemberId && !await tx.member.findFirst({
+        where: { id: data.ownerMemberId, householdId }, select: { id: true },
+      })) throw new FinanceError(404, "Owner not found");
+      if (data.ownerEntityId && !await tx.entity.findFirst({
+        where: { id: data.ownerEntityId, householdId }, select: { id: true },
+      })) throw new FinanceError(404, "Owner not found");
+
+      const created = await tx.account.create({
+        data: { ...data, householdId, currency: baseCurrency },
+      });
+      await audit(req, "account.create", { type: "Account", id: created.id }, undefined, tx);
+      return created;
     });
-    await audit(req, "account.create", { type: "Account", id: account.id });
     res.status(201).json(account);
   } catch (e) {
     next(e);
   }
 });
 
-// Net worth = sum of latest valuation per account, in the household base currency.
-// NOTE (v1 simplification): assumes a single currency. Add FX conversion before
-// mixing currencies — that's a deliberate TODO, not an oversight.
+function loadSummary(householdId: string, history: boolean) {
+  return prisma.household.findUniqueOrThrow({
+    where: { id: householdId },
+    select: {
+      baseCurrency: true,
+      accounts: {
+        select: {
+          type: true, currency: true,
+          valuations: {
+            orderBy: { date: history ? "asc" : "desc" },
+            take: history ? undefined : 1,
+            select: { date: true, currency: true, value: true },
+          },
+        },
+      },
+    },
+  });
+}
+
 accountsRouter.get("/net-worth", async (req, res, next) => {
   try {
-    const householdId = req.session!.householdId;
-    const accounts = await prisma.account.findMany({
-      where: { householdId },
-      include: { valuations: { orderBy: { date: "desc" }, take: 1 } },
-    });
-    let assets = 0;
-    let liabilities = 0;
-    for (const a of accounts) {
-      const latest = a.valuations[0];
-      if (!latest) continue;
-      const v = Number(latest.value);
-      if (a.type === "LOAN") liabilities += Math.abs(v);
-      else assets += v;
-    }
-    res.json({ assets, liabilities, netWorth: assets - liabilities });
+    const { baseCurrency, accounts } = await loadSummary(req.session!.householdId, false);
+    res.json(netWorth(baseCurrency, accounts));
   } catch (e) {
     next(e);
   }
 });
 
-// Net-worth history: one data point per date that has at least one valuation.
-// Assets minus liabilities (LOAN accounts count as liabilities), ascending by date.
 accountsRouter.get("/net-worth/history", async (req, res, next) => {
   try {
-    const householdId = req.session!.householdId;
-    const accounts = await prisma.account.findMany({
-      where: { householdId },
-      include: { valuations: { orderBy: { date: "asc" } } },
-    });
-
-    // bucket valuations by date string (YYYY-MM-DD)
-    const byDate = new Map<string, { assets: number; liabilities: number }>();
-    for (const a of accounts) {
-      const isLoan = a.type === "LOAN";
-      for (const v of a.valuations) {
-        const key = v.date.toISOString().slice(0, 10);
-        let bucket = byDate.get(key);
-        if (!bucket) {
-          bucket = { assets: 0, liabilities: 0 };
-          byDate.set(key, bucket);
-        }
-        const val = Number(v.value);
-        if (isLoan) bucket.liabilities += Math.abs(val);
-        else bucket.assets += val;
-      }
-    }
-
-    const history = Array.from(byDate.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, { assets, liabilities }]) => ({
-        date,
-        netWorth: assets - liabilities,
-      }));
-
-    res.json(history);
+    const { baseCurrency, accounts } = await loadSummary(req.session!.householdId, true);
+    res.json(netWorthHistory(baseCurrency, accounts));
   } catch (e) {
     next(e);
   }
 });
 
-// Record a point-in-time value for an account (drives net-worth-over-time).
-accountsRouter.post("/:id/valuations", authorize("OWNER", "ADMIN"), async (req, res, next) => {
+const valuationInput = z.object({
+  date: z.union([z.string().date(), z.string().datetime()]).transform(s => new Date(s)),
+  value: amount,
+  currency: currencyCode.optional(),
+}).strict();
+
+accountsRouter.post("/:id/valuations", managers, async (req, res, next) => {
   try {
-    const body = z.object({
-      date: z.coerce.date(),
-      value: z.number(),
-      currency: z.string().length(3).default("USD"),
-    }).parse(req.body);
-
-    const account = await prisma.account.findFirst({
-      where: { id: req.params.id, householdId: req.session!.householdId },
+    const body = valuationInput.parse(req.body);
+    const valuation = await prisma.$transaction(async tx => {
+      const account = await tx.account.findFirst({
+        where: { id: req.params.id, householdId: req.session!.householdId },
+        select: { id: true, currency: true, household: { select: { baseCurrency: true } } },
+      });
+      if (!account) throw new FinanceError(404, "Account not found");
+      checkCurrency(account.household.baseCurrency, account.currency, body.currency);
+      const key = { accountId: account.id, date: body.date };
+      const data = { value: body.value, currency: account.currency };
+      const saved = await tx.valuation.upsert({
+        where: { accountId_date: key }, create: { ...key, ...data }, update: data,
+      });
+      await audit(req, "valuation.upsert", { type: "Account", id: account.id },
+        { valuationId: saved.id }, tx);
+      return saved;
     });
-    if (!account) return res.status(404).json({ error: "Account not found" });
-
-    const valuation = await prisma.valuation.upsert({
-      where: { accountId_date: { accountId: account.id, date: body.date } },
-      create: { accountId: account.id, ...body },
-      update: { value: body.value, currency: body.currency },
-    });
-    await audit(req, "valuation.upsert", { type: "Account", id: account.id });
-    res.status(201).json(valuation);
+    res.status(201).json({ ...valuation, value: valuation.value.toFixed(2) });
   } catch (e) {
     next(e);
   }
 });
+
+accountsRouter.use(financeErrors);

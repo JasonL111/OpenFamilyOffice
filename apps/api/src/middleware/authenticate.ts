@@ -1,24 +1,31 @@
 import type { NextFunction, Request, Response } from "express";
-import { config } from "../config.js";
-import { verifySession, type SessionToken } from "../auth/jwt.js";
+import { privileged, readSessionHash, type SessionIdentity } from "../auth/session.js";
+import { prisma } from "../db.js";
 
-// Augment Express Request with the authenticated session.
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      session?: SessionToken;
+      session?: SessionIdentity;
     }
   }
 }
 
-export function authenticate(req: Request, res: Response, next: NextFunction) {
-  const token = req.cookies?.[config.cookie.name];
-  if (!token) return res.status(401).json({ error: "Not authenticated" });
+export async function authenticate(req: Request, res: Response, next: NextFunction) {
   try {
-    req.session = verifySession(token);
+    const tokenHash = readSessionHash(req);
+    const session = tokenHash && await prisma.session.findUnique({
+      where: { tokenHash },
+      include: { user: { select: { id: true, status: true, role: true, householdId: true, mfaSecret: true } } },
+    });
+    if (!session || session.expiresAt <= new Date() || session.user.status !== "ACTIVE" ||
+        session.user.householdId !== session.householdId || session.user.role !== session.role ||
+        (privileged(session.role) && !session.user.mfaSecret)) {
+      return res.status(401).json({ error: "Sign in required" });
+    }
+    const { id, role, householdId } = session.user;
+    req.session = { sub: id, role, householdId };
     next();
-  } catch {
-    res.status(401).json({ error: "Invalid or expired session" });
+  } catch (err) {
+    next(err);
   }
 }

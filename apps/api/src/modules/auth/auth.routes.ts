@@ -1,189 +1,149 @@
 import { Router } from "express";
-import crypto from "node:crypto";
+import type { Request, Response } from "express";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { prisma } from "../../db.js";
 import { config } from "../../config.js";
-import { hashPassword, verifyPassword } from "../../auth/password.js";
-import { signSession } from "../../auth/jwt.js";
+import { emailAddress, hashPassword, verifyPassword } from "../../auth/password.js";
+import { openSecret, verifyStep } from "../../auth/mfa.js";
+import { cookieOptions, issueSession, privileged, randomToken, readSessionHash, tokenHash } from "../../auth/session.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
-import { audit } from "../../middleware/audit.js";
+import { audit, auditFailure } from "../../middleware/audit.js";
+import { inviteRouter } from "./invite.routes.js";
 
 export const authRouter = Router();
 
+const limits = {
+  windowMs: 15 * 60_000,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many attempts. Try again later." },
+} as const;
+
+authRouter.use(["/register", "/login", "/invite"], rateLimit({ ...limits, limit: 40 }));
+
+const accountLimit = rateLimit({
+  ...limits, limit: 10, skipSuccessfulRequests: true,
+  keyGenerator: req => tokenHash(emailAddress.safeParse(req.body?.email).data ?? "invalid"),
+});
 const credentials = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
+  email: emailAddress,
+  password: z.string().min(1).max(256),
+  otp: z.string().max(6).optional(),
 });
+const publicUser = { id: true, email: true, role: true, householdId: true } as const;
+const dummyHash = hashPassword(randomToken());
 
-const inviteInput = z.object({
-  email: z.string().email().optional(),
-  role: z.enum(["ADMIN", "ADVISOR", "MEMBER", "VIEWER"]).default("MEMBER"),
-  expiresInSeconds: z.number().int().min(1).max(7 * 24 * 3600).default(7 * 24 * 3600),
-});
+authRouter.use(inviteRouter);
 
-const registerWithToken = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
-  token: z.string().min(1),
-});
-
-function setSessionCookie(res: import("express").Response, token: string) {
-  res.cookie(config.cookie.name, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: config.cookie.secure,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
-}
-
-authRouter.post("/register", async (req, res, next) => {
+authRouter.post("/login", accountLimit, async (req, res, next) => {
   try {
-    const existing = await prisma.user.count();
-
-    // Bootstrap: first user becomes OWNER with a fresh Household
-    if (existing === 0) {
-      const { email, password } = credentials.parse(req.body);
-      const household = await prisma.household.create({
-        data: { name: "My Family Office" },
-      });
-      const user = await prisma.user.create({
-        data: {
-          email,
-          passwordHash: await hashPassword(password),
-          role: "OWNER",
-          householdId: household.id,
-        },
-      });
-      const token = signSession({ sub: user.id, householdId: household.id, role: user.role });
-      setSessionCookie(res, token);
-      return res.status(201).json({ id: user.id, email: user.email, role: user.role });
-    }
-
-    // Invite-only: must supply a valid invite token
-    const { email, password, token } = registerWithToken.parse(req.body);
-    const invite = await prisma.inviteToken.findUnique({ where: { token } });
-    if (!invite) {
-      return res.status(400).json({ error: "Invalid invite token" });
-    }
-    if (invite.usedAt) {
-      return res.status(400).json({ error: "Invite token already used" });
-    }
-    if (invite.expiresAt < new Date()) {
-      return res.status(400).json({ error: "Invite token has expired" });
-    }
-    if (invite.email && invite.email !== email) {
-      return res.status(400).json({ error: "Email does not match the invite" });
-    }
-    const emailTaken = await prisma.user.findUnique({ where: { email } });
-    if (emailTaken) {
-      return res.status(409).json({ error: "Email already registered" });
-    }
-
-    const user = await prisma.user.create({
-      data: {
-        email,
-        passwordHash: await hashPassword(password),
-        role: invite.role,
-        householdId: invite.householdId,
-        status: "ACTIVE",
-      },
-    });
-    await prisma.inviteToken.update({ where: { id: invite.id }, data: { usedAt: new Date() } });
-
-    const session = signSession({ sub: user.id, householdId: user.householdId, role: user.role });
-    setSessionCookie(res, session);
-
-    req.session = { sub: user.id, householdId: user.householdId, role: user.role };
-    await audit(req, "auth.register", { type: "InviteToken", id: invite.id });
-
-    res.status(201).json({ id: user.id, email: user.email, role: user.role });
-  } catch (e) {
-    next(e);
-  }
-});
-
-// Create an invite token (OWNER / ADMIN only)
-authRouter.post("/invite", authenticate, authorize("OWNER", "ADMIN"), async (req, res, next) => {
-  try {
-    const data = inviteInput.parse(req.body);
-    const token = crypto.randomBytes(32).toString("hex");
-    const invite = await prisma.inviteToken.create({
-      data: {
-        token,
-        householdId: req.session!.householdId,
-        role: data.role,
-        email: data.email,
-        createdById: req.session!.sub,
-        expiresAt: new Date(Date.now() + data.expiresInSeconds * 1000),
-      },
-    });
-    await audit(req, "auth.invite", { type: "InviteToken", id: invite.id });
-    res.status(201).json({ token: invite.token, role: invite.role, email: invite.email, expiresAt: invite.expiresAt });
-  } catch (e) {
-    next(e);
-  }
-});
-
-// Validate an invite token (for frontend to check before showing the form)
-authRouter.get("/invite/:token", async (req, res, next) => {
-  try {
-    const invite = await prisma.inviteToken.findUnique({ where: { token: req.params.token } });
-    if (!invite) return res.status(404).json({ error: "Invite not found" });
-    if (invite.usedAt) return res.status(410).json({ error: "Invite already used" });
-    if (invite.expiresAt < new Date()) return res.status(410).json({ error: "Invite has expired" });
-    res.json({ email: invite.email, role: invite.role, expiresAt: invite.expiresAt });
-  } catch (e) {
-    next(e);
-  }
-});
-
-// List invite tokens for the current household (OWNER / ADMIN only)
-authRouter.get("/invites", authenticate, authorize("OWNER", "ADMIN"), async (req, res, next) => {
-  try {
-    const invites = await prisma.inviteToken.findMany({
-      where: { householdId: req.session!.householdId },
-      orderBy: { createdAt: "desc" },
-      select: { id: true, token: true, email: true, role: true, usedAt: true, expiresAt: true, createdAt: true },
-    });
-    res.json(invites);
-  } catch (e) {
-    next(e);
-  }
-});
-
-authRouter.post("/login", async (req, res, next) => {
-  try {
-    const { email, password } = credentials.parse(req.body);
+    const { email, password, otp } = credentials.parse(req.body);
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
-      return res.status(401).json({ error: "Invalid credentials" });
+    const correct = await verifyPassword(password, user?.passwordHash ?? await dummyHash);
+    const deny = async () => {
+      await auditFailure(req, "auth.login.failed", user ?? undefined);
+      return res.status(401).json({ error: "Invalid credentials or authenticator code" });
+    };
+    if (!correct || !user?.passwordHash || user.status !== "ACTIVE") return await deny();
+
+    let step: number | null = null;
+    if (privileged(user.role)) {
+      if (!user.mfaSecret) return await deny();
+      step = verifyStep(openSecret(user.mfaSecret, user.id), otp);
+      if (step === null) return await deny();
     }
-    await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    const token = signSession({ sub: user.id, householdId: user.householdId, role: user.role });
-    setSessionCookie(res, token);
-    req.session = { sub: user.id, householdId: user.householdId, role: user.role };
-    await audit(req, "auth.login");
-    res.json({ id: user.id, email: user.email, role: user.role });
-  } catch (e) {
-    next(e);
-  }
+
+    const { id, role, householdId, passwordHash, mfaSecret } = user;
+    const session = await prisma.$transaction(async tx => {
+      // Recheck credentials under a row lock. A concurrent password reset,
+      // suspension, or second use of the same OTP must not issue a session.
+      const claim = await tx.user.updateMany({
+        where: {
+          id, passwordHash, role, householdId, mfaSecret, status: "ACTIVE",
+          ...(step === null ? {} : { OR: [{ mfaLastStep: null }, { mfaLastStep: { lt: step } }] }),
+        },
+        data: { lastLoginAt: new Date(), mfaLastStep: step },
+      });
+      if (!claim.count) return null;
+      req.session = { sub: id, householdId, role };
+      await audit(req, "auth.login", undefined, undefined, tx);
+      return issueSession(tx, req.session);
+    });
+    if (!session) return await deny();
+    res.cookie(config.cookie.name, session.token, { ...cookieOptions, expires: session.expires });
+    res.json({ id, email, householdId, role });
+  } catch (err) { next(err); }
 });
 
-authRouter.post("/logout", (_req, res) => {
-  res.clearCookie(config.cookie.name);
-  res.status(204).end();
+authRouter.post("/logout", async (req, res, next) => {
+  try {
+    const hash = readSessionHash(req);
+    if (hash) {
+      await prisma.$transaction(async tx => {
+        const session = await tx.session.findUnique({ where: { tokenHash: hash } });
+        if (!session) return;
+        await tx.session.deleteMany({ where: { tokenHash: hash } });
+        req.session = { sub: session.userId, role: session.role, householdId: session.householdId };
+        await audit(req, "auth.logout", undefined, undefined, tx);
+      });
+    }
+    res.clearCookie(config.cookie.name, cookieOptions);
+    res.status(204).end();
+  } catch (err) { next(err); }
 });
 
 authRouter.get("/me", authenticate, async (req, res, next) => {
   try {
-    res.set("Cache-Control", "no-store");
     const user = await prisma.user.findUnique({
-      where: { id: req.session!.sub },
-      select: { id: true, email: true, role: true, householdId: true },
+      where: { id: req.session!.sub, status: "ACTIVE", householdId: req.session!.householdId },
+      select: publicUser,
     });
+    if (!user) return res.status(401).json({ error: "Sign in required" });
     res.json(user);
-  } catch (e) {
-    next(e);
-  }
+  } catch (err) { next(err); }
+});
+
+authRouter.get("/users", authenticate, authorize("OWNER", "ADMIN"), async (req, res, next) => {
+  try {
+    res.json(await prisma.user.findMany({
+      where: { householdId: req.session!.householdId },
+      select: { id: true, email: true, role: true, status: true },
+      orderBy: { email: "asc" },
+    }));
+  } catch (err) { next(err); }
+});
+
+const statusInput = z.object({ status: z.enum(["ACTIVE", "SUSPENDED"]) });
+
+async function revokeSessions(req: Request, res: Response, status?: "ACTIVE" | "SUSPENDED") {
+  const where = { id: String(req.params.id), householdId: req.session!.householdId, role: { not: "OWNER" as const } };
+  const changed = await prisma.$transaction(async tx => {
+    const user = await tx.user.findFirst({ where });
+    if (!user || user.status === "INVITED") return false;
+    if (status) await tx.user.update({ where, data: { status } });
+    await tx.session.deleteMany({ where: { userId: user.id } });
+    if (status === "SUSPENDED") {
+      await tx.inviteToken.updateMany({
+        where: { createdById: user.id, usedAt: null, expiresAt: { gt: new Date() } },
+        data: { expiresAt: new Date() },
+      });
+    }
+    await audit(req, status ? "auth.status" : "auth.sessions.revoke",
+      { type: "User", id: user.id }, status ? { status } : undefined, tx);
+    return true;
+  });
+  if (!changed) return res.status(404).json({ error: "Account not available" });
+  res.status(204).end();
+}
+
+authRouter.post("/users/:id/status", authenticate, authorize("OWNER"), async (req, res, next) => {
+  try { await revokeSessions(req, res, statusInput.parse(req.body).status); }
+  catch (err) { next(err); }
+});
+
+authRouter.post("/users/:id/revoke-sessions", authenticate, authorize("OWNER"), async (req, res, next) => {
+  try { await revokeSessions(req, res); }
+  catch (err) { next(err); }
 });
