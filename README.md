@@ -30,7 +30,7 @@ Use a dedicated host with encrypted storage, Docker Compose v2, a trusted TLS ce
 
 ## Existing installation
 
-**Do not bootstrap again.** Back up and stop traffic first. Read the [upgrade procedure](docs/security.md#upgrade-from-the-jwt-version). Previous sessions and invitations expire, privileged users require enrollment, and existing files require an offline migration. This update also changes the money API.
+**Do not bootstrap again.** Stop traffic and all writers, take a verified backup and run the [financial data preflight](docs/security.md#financial-data-preflight) before upgrading. Installations moving from the JWT version must also follow the [full upgrade procedure](docs/security.md#upgrade-from-the-jwt-version) for sessions, invitations, MFA, documents and the money API.
 
 ## Local development and regression tests
 
