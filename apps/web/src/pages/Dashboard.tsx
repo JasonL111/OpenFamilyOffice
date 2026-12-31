@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { formatAmount, type NetWorth, type NetWorthHistoryPoint } from "@fo/shared";
+import { formatAmount, type NetWorthSnapshot, type NetWorthHistoryPoint } from "@fo/shared";
 import { api } from "../lib/api";
+import { useAuth } from "../lib/auth";
 
 // Keep balances exact even when two very large amounts differ by one cent.
 // Only the plotted pixel offsets need to be converted to JS numbers.
@@ -46,20 +47,31 @@ function Sparkline({ data }: { data: NetWorthHistoryPoint[] }) {
 }
 
 export default function Dashboard() {
-  const [nw, setNw] = useState<NetWorth | null>(null);
-  const [history, setHistory] = useState<NetWorthHistoryPoint[]>([]);
+  const { foregroundChecks } = useAuth();
+  const [snapshot, setSnapshot] = useState<NetWorthSnapshot | null>(null);
+  const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get<NetWorth>("/accounts/net-worth").then(setNw).catch(err => setError(err.message));
-    api.get<NetWorthHistoryPoint[]>("/accounts/net-worth/history")
-      .then(setHistory).catch(err => setError(err.message));
-  }, []);
+    let active = true;
+    setSnapshot(null);
+    setError("");
+    api.get<NetWorthSnapshot>("/accounts/net-worth/snapshot")
+      .then(result => { if (active) setSnapshot(result); })
+      .catch(err => { if (active) setError(err.message || "Could not load net worth."); });
+    return () => { active = false; };
+  }, [foregroundChecks, retry]);
+
+  const nw = snapshot?.summary;
+  const history = snapshot?.history ?? [];
 
   return (
     <>
       <h1>Dashboard</h1>
-      {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "var(--neg)" }}>
+        {error} <button type="button" onClick={() => setRetry(n => n + 1)}>Retry</button>
+      </p>}
+      {!snapshot && !error && <p role="status">Loading net worth…</p>}
       {nw?.partial && <p>Totals exclude accounts without a valuation.</p>}
       <div className="grid" style={{ overflowWrap: "anywhere" }}>
         <div className="card">

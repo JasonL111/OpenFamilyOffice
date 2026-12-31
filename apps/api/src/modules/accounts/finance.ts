@@ -45,7 +45,8 @@ export function netWorth(currency: string, accounts: SummaryAccount[]) {
   let liabilities = new Decimal(0);
   let partial = false;
   for (const account of accounts) {
-    const [latest] = account.valuations;
+    // Either the latest valuation alone or a history in chronological order.
+    const latest = account.valuations.at(-1);
     checkCurrency(currency, account.currency, latest?.currency);
     if (!latest) {
       partial = true;

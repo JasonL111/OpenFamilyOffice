@@ -39,6 +39,11 @@ export interface NetWorthHistoryPoint {
   partial: boolean;
 }
 
+export interface NetWorthSnapshot {
+  summary: NetWorth;
+  history: NetWorthHistoryPoint[];
+}
+
 export function formatAmount(value: string, currency: string) {
   const [units, fraction] = value.split(".");
   const grouped = units.replace(/\B(?=(\d{3})+(?!\d))/g, ",");

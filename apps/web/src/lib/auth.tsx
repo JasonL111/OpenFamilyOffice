@@ -19,6 +19,7 @@ interface AuthState {
   user: SessionUser | null;
   loading: boolean;
   sessionChecks: number;
+  foregroundChecks: number;
   login: (email: string, password: string, otp?: string) => Promise<void>;
   logout: () => Promise<void>;
   register: (email: string, password: string, token: string, otp?: string, enrollment?: string) => Promise<Enrollment | null>;
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [sessionChecks, setSessionChecks] = useState(0);
+  const [foregroundChecks, setForegroundChecks] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -52,10 +54,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!user) return;
     let active = true;
     let checking = false;
+    let foregroundPending = false;
     const version = sessionVersion();
     // Reconcile idle tabs and pages restored from the browser's back/forward cache.
-    const check = async () => {
-      if (checking || document.hidden || version !== sessionVersion()) return;
+    const check = async (event?: Event) => {
+      if (document.hidden || version !== sessionVersion()) return;
+      if (event) foregroundPending = true;
+      if (checking) return;
       checking = true;
       try {
         const current = await api.get<SessionUser>("/auth/me");
@@ -66,6 +71,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else {
           // Grants and pending invitations can change without a change of identity.
           setSessionChecks(count => count + 1);
+          // A foreground return can coincide with an in-flight interval check.
+          // Avoid fetching the entire financial history on every timer tick.
+          if (foregroundPending) {
+            foregroundPending = false;
+            setForegroundChecks(count => count + 1);
+          }
         }
       } catch {
         // The API wrapper handles 401. Do not treat a transient outage as a logout.
@@ -110,7 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const createInvite: AuthState["createInvite"] = opts => api.post<InviteResult>("/auth/invite", opts);
 
   return (
-    <AuthContext.Provider value={{ user, loading, sessionChecks, login, logout, register, createInvite }}>
+    <AuthContext.Provider value={{ user, loading, sessionChecks, foregroundChecks, login, logout, register, createInvite }}>
       {children}
     </AuthContext.Provider>
   );
