@@ -9,7 +9,11 @@
 | Member | Explicit grants | No | No |
 | Viewer | None | No | No |
 
-The manager's **Manage access** action replaces the additional reader list. It cannot revoke the uploading advisor's own access. Suspend the account to stop access immediately for future requests. Review grants before reactivation. A stale edit is rejected. A download audit event ending in `sent` records completion at the server socket, not receipt by a person.
+The manager's **Manage access** action replaces the additional reader list. It identifies the uploading advisor, whose own access is independent of any additional grant. A stale edit is rejected.
+
+Suspending an account blocks new requests and preserves existing grants. Managers can review suspended members and advisors in **Manage access**. Leave a reader checked to keep the grant for reactivation, or uncheck it to revoke the grant. A suspended account cannot receive new grants. Review grants before reactivating an account.
+
+The browser refreshes the list after successful session checks on return to the page and each minute while visible. Removing a grant can leave a previously rendered title visible until the next refresh. The server checks access on each download. A download audit event ending in `sent` records completion at the server socket, not receipt by a person.
 
 Each household can store up to 10,000 documents or 5 GiB of content, whichever comes first. New uploads must be PDF, PNG or JPEG, up to 20 MiB. Extension, declared type and file signatures are checked. These checks cannot prove a document is safe to open. Production requires a clean clamd verdict. Isolate the scanner on a trusted private network because the clamd protocol transmits file bytes without TLS. Keep its definitions current, configure limits for the largest supported file, and alert on unavailable or stale scanning. Do not expose port 3310 to the host or internet. Development and tests skip scanning only when `CLAMAV_HOST` is unset.
 

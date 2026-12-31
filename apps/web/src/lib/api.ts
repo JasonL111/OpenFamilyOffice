@@ -32,7 +32,7 @@ export function watchSession(onInvalidated: () => void) {
   };
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, read = (res: Response): Promise<T> => res.json()): Promise<T> {
   const started = generation;
   const res = await fetch(BASE + path, {
     credentials: "include",
@@ -48,12 +48,36 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(body.error ?? `Request failed: ${res.status}`);
   }
   if (res.status === 204) return undefined as T;
-  const body = await res.json();
+  const body = await read(res);
   if (started !== generation) throw new Error("Session changed");
   return body;
 }
 
+async function download(path: string, signal: AbortSignal) {
+  const file = await request(path, { signal }, async res => {
+    // The vault sends fixed attachment names. Never save an HTML error page
+    // or turn a user-provided title into a local file name.
+    const name = /^attachment;\s*filename="(document\.(?:pdf|png|jpg|bin))"$/i
+      .exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+    if (!name || res.headers.get("Content-Type")?.split(";")[0] !== "application/octet-stream") {
+      throw new Error("Unexpected download response");
+    }
+    return { name, blob: await res.blob() };
+  });
+  if (signal.aborted) return;
+  if (!file) throw new Error("Missing download response");
+  const link = document.createElement("a");
+  link.download = file.name;
+  link.href = URL.createObjectURL(file.blob);
+  try {
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+}
+
 export const api = {
+  download,
   get: <T>(p: string) => request<T>(p),
   post: <T>(p: string, body?: unknown) =>
     request<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined }),

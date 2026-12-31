@@ -78,7 +78,7 @@ documentsRouter.get("/", async (req, res, next) => {
     const manager = ["OWNER", "ADMIN"].includes(req.session!.role);
     const docs = await prisma.document.findMany({
       where: visibility(req),
-      select: { ...summary, readerIds: manager },
+      select: { ...summary, readerIds: manager, uploadedById: manager },
       orderBy: { createdAt: "desc" },
     });
     res.json(docs);
@@ -147,13 +147,22 @@ documentsRouter.post("/:id/readers", authorize("OWNER", "ADMIN"), async (req, re
     const { updatedAt, readerIds } = grants.parse(req.body);
     const userIds = [...new Set(readerIds)];
     const status = await prisma.$transaction(async (tx) => {
+      const revision = { id: req.params.id, householdId, encryptionVersion: 1, updatedAt: new Date(updatedAt) };
+      const current = await tx.document.findFirst({ where: revision, select: { readerIds: true } });
+      if (!current) return 409;
+      // Suspension blocks access without erasing grants. Allow retaining a
+      // suspended reader only when already present on this exact revision.
       const count = await tx.user.count({
-        where: { householdId, id: { in: userIds }, role: { in: ["MEMBER", "ADVISOR"] }, status: "ACTIVE" },
+        where: {
+          householdId, id: { in: userIds }, role: { in: ["MEMBER", "ADVISOR"] },
+          OR: [{ status: "ACTIVE" }, { status: "SUSPENDED", id: { in: current.readerIds } }],
+        },
       });
       if (count !== userIds.length) return 400;
       const update = await tx.document.updateMany({
-        where: { id: req.params.id, householdId, encryptionVersion: 1, updatedAt: new Date(updatedAt) },
-        data: { readerIds: userIds },
+        where: revision,
+        // Always advance even when two saves share a millisecond.
+        data: { readerIds: userIds, updatedAt: new Date(Math.max(Date.now(), revision.updatedAt.getTime() + 1)) },
       });
       if (!update.count) return 409;
       await audit(req, "document.readers", { type: "Document", id: req.params.id }, { readerIds: userIds }, tx);
