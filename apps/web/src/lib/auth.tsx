@@ -17,6 +17,7 @@ interface Enrollment {
 interface AuthState {
   user: SessionUser | null;
   loading: boolean;
+  sessionChecks: number;
   login: (email: string, password: string, otp?: string) => Promise<void>;
   logout: () => Promise<void>;
   register: (email: string, password: string, token: string, otp?: string, enrollment?: string) => Promise<Enrollment | null>;
@@ -28,6 +29,7 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionChecks, setSessionChecks] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -56,10 +58,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       checking = true;
       try {
         const current = await api.get<SessionUser>("/auth/me");
-        if (active && version === sessionVersion() &&
-          (current.id !== user.id || current.householdId !== user.householdId ||
-           current.role !== user.role || current.email !== user.email)) {
+        if (!active || version !== sessionVersion()) return;
+        if (current.id !== user.id || current.householdId !== user.householdId ||
+            current.role !== user.role || current.email !== user.email) {
           invalidateSession();
+        } else {
+          // Per-document permissions can change without a change of identity.
+          setSessionChecks(count => count + 1);
         }
       } catch {
         // The API wrapper handles 401. Do not treat a transient outage as a logout.
@@ -104,7 +109,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const createInvite: AuthState["createInvite"] = opts => api.post<InviteResult>("/auth/invite", opts);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, register, createInvite }}>
+    <AuthContext.Provider value={{ user, loading, sessionChecks, login, logout, register, createInvite }}>
       {children}
     </AuthContext.Provider>
   );

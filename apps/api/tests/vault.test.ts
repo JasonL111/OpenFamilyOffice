@@ -32,6 +32,7 @@ test("vault encrypts files, restricts downloads and grants by family and role", 
   const owner = await account(primary.id, "OWNER");
   const admin = await account(primary.id, "ADMIN");
   const advisor = await account(primary.id, "ADVISOR");
+  const secondAdvisor = await account(primary.id, "ADVISOR");
   const member = await account(primary.id, "MEMBER");
   const viewer = await account(primary.id, "VIEWER");
   const outsider = await account(other.id, "MEMBER");
@@ -67,26 +68,60 @@ test("vault encrypts files, restricts downloads and grants by family and role", 
   const get = (cookie: string) => client.get(`/api/documents/${id}/download`).set("Cookie", cookie);
   const grant = (cookie: string, readerIds: string[], revision = updatedAt) =>
     post(cookie, `/${id}/readers`).send({ readerIds, updatedAt: revision });
-  await get(member.cookie).expect(404);
+  const readers = [member, secondAdvisor];
+  const readerIds = readers.map(reader => reader.id);
+  const managerView = async () => (await list(owner.cookie).expect(200)).body[0];
+  const assertNotShared = async () => {
+    for (const reader of readers) {
+      assert.deepEqual((await list(reader.cookie).expect(200)).body, []);
+      await get(reader.cookie).expect(404);
+    }
+  };
+  await assertNotShared();
   await get(outsideOwner.cookie).expect(404);
+  assert.deepEqual((await list(outsideOwner.cookie).expect(200)).body, []);
+  await grant(outsideOwner.cookie, []).expect(409);
   await get(viewer.cookie).expect(403);
-  assert.equal((await list(member.cookie)).body.length, 0);
-  assert.equal((await list(advisor.cookie)).body[0].id, id);
-  assert(!("readerIds" in (await list(advisor.cookie)).body[0]));
+  await grant(member.cookie, []).expect(403);
   await grant(advisor.cookie, [member.id]).expect(403);
   await grant(admin.cookie, [outsider.id]).expect(400);
   await grant(admin.cookie, [viewer.id]).expect(400);
-  await grant(admin.cookie, [member.id]).expect(204);
+  await grant(admin.cookie, readerIds).expect(204);
   await grant(admin.cookie, []).expect(409);
-  assert.equal((await list(member.cookie)).body[0].id, id);
-  for (const person of [member, advisor, owner, admin]) {
+  for (const person of [...readers, advisor, owner, admin]) {
+    const [doc] = (await list(person.cookie).expect(200)).body;
+    assert.equal(doc.id, id);
+    if (person === owner || person === admin) {
+      assert.equal(doc.uploadedById, advisor.id);
+      assert.deepEqual(new Set(doc.readerIds), new Set(readerIds));
+    } else {
+      assert(!("readerIds" in doc || "uploadedById" in doc));
+    }
     const response = await get(person.cookie).expect(200);
     assert.deepEqual(response.body, fixture);
-    assert.match(response.headers["content-disposition"], /attachment/);
+    assert.equal(response.headers["content-disposition"], 'attachment; filename="document.pdf"');
+    assert.equal(response.headers["content-type"], "application/octet-stream");
     assert.match(response.headers["cache-control"], /no-store/);
   }
-  await grant(owner.cookie, [], (await list(owner.cookie)).body[0].updatedAt).expect(204);
-  await get(member.cookie).expect(404);
+  await grant(owner.cookie, [], (await managerView()).updatedAt).expect(204);
+  await assertNotShared();
+  assert.equal((await list(advisor.cookie).expect(200)).body[0].id, id);
+  await get(advisor.cookie).expect(200);
+
+  // Existing suspended readers may be retained or removed, but never newly added.
+  await grant(owner.cookie, readerIds, (await managerView()).updatedAt).expect(204);
+  await prisma.user.updateMany({ where: { id: { in: readerIds } }, data: { status: "SUSPENDED" } });
+  await grant(admin.cookie, readerIds, (await managerView()).updatedAt).expect(204);
+  assert.deepEqual(new Set((await managerView()).readerIds), new Set(readerIds));
+  for (const reader of readers) {
+    await list(reader.cookie).expect(401);
+    await get(reader.cookie).expect(401);
+  }
+  await grant(admin.cookie, [], (await managerView()).updatedAt).expect(204);
+  const cleared = await managerView();
+  assert.deepEqual(cleared.readerIds, []);
+  for (const reader of readers) await grant(owner.cookie, [reader.id], cleared.updatedAt).expect(400);
+  assert.deepEqual((await managerView()).readerIds, []);
   const actions = await prisma.auditLog.findMany({ where: { householdId: primary.id, targetId: id } });
   for (const action of ["document.upload", "document.readers", "document.download.requested", "document.download.sent"]) {
     assert(actions.some(a => a.action === action));
