@@ -38,7 +38,10 @@ export default function Members() {
   const [relation, setRelation] = useState("");
   const [email, setEmail] = useState("");
 
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [peopleFailed, setPeopleFailed] = useState(false);
+  const [changingAccess, setChangingAccess] = useState(false);
+  const [accessNotice, setAccessNotice] = useState("");
   const [invites, setInvites] = useState<Invite[]>([]);
   const [otp, setOtp] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -81,8 +84,12 @@ export default function Members() {
       if (request !== peopleRequest.current) return;
       setMembers(people);
       setAccounts(users);
-    } catch (err) {
-      if (request === peopleRequest.current) setError((err as Error).message);
+      setPeopleFailed(false);
+    } catch {
+      if (request !== peopleRequest.current) return;
+      setMembers([]);
+      setAccounts(null);
+      setPeopleFailed(true);
     }
   };
   useEffect(() => {
@@ -111,18 +118,30 @@ export default function Members() {
 
   if (!canInvite) return <p>Only owners and administrators can manage access.</p>;
 
-  const changeAccess = async (path: string, prompt: string, status?: string) => {
-    if (!window.confirm(prompt)) return;
+  const changeAccess = async (path: string, prompt: string, account?: Account, status?: "ACTIVE" | "SUSPENDED") => {
+    if (changingAccess || !window.confirm(prompt)) return;
+    setChangingAccess(true);
+    setAccessNotice("");
     setError("");
+    peopleRequest.current++;
     inviteRequest.current++;
     if (inviteResult && path === `/auth/invites/${inviteResult.id}/revoke`) setInviteResult(null);
     try {
-      await api.post(path, status ? { status } : {});
+      const expected = account && { email: account.email, role: account.role, status: account.status };
+      await api.post(path, { expected, status });
+      if (account) {
+        const action = status === "ACTIVE" ? "Access restored" : status === "SUSPENDED" ? "Access suspended" : "Sessions revoked";
+        setAccessNotice(`${action} for ${account.email}.`);
+      }
     } catch (err) {
-      setError((err as Error).message);
+      setError((err as Error).message + (account ? " If the outcome is uncertain, check the account and audit log before retrying." : ""));
     } finally {
+      // A newer focus refresh can supersede this read. Keep old controls
+      // hidden until a post-action directory request has actually succeeded.
+      if (account) setAccounts(null);
       // A different manager may already have revoked this invitation.
       await Promise.all([loadPeople(), refreshInvites()]);
+      setChangingAccess(false);
     }
   };
 
@@ -198,8 +217,13 @@ export default function Members() {
     <>
       <h1>Members & Access</h1>
       {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
+      {accessNotice && <p role="status">{accessNotice}</p>}
+      {peopleFailed && <p role="alert">Could not verify members and login accounts.{" "}
+        <button type="button" disabled={changingAccess} onClick={() => loadPeople()}>Retry accounts</button>
+      </p>}
+      {!accounts && !peopleFailed && <p role="status">Loading members and login accounts…</p>}
 
-      <div className="card">
+      {accounts && <div className="card">
         <table>
           <thead>
             <tr>
@@ -225,7 +249,7 @@ export default function Members() {
             )}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       <div className="card" style={{ marginTop: 24 }}>
         <h3>Add Member</h3>
@@ -243,7 +267,7 @@ export default function Members() {
         </form>
       </div>
 
-      <div className="card" style={{ marginTop: 24 }}>
+      {accounts && <div className="card" style={{ marginTop: 24 }}>
         <h3>Login accounts</h3>
         <table>
           <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Access</th></tr></thead>
@@ -254,14 +278,18 @@ export default function Members() {
               <td>
                 {user?.role === "OWNER" && account.role !== "OWNER" && account.status !== "INVITED" && (
                   <div style={{ display: "flex", gap: 8 }}>
-                    <button onClick={() => changeAccess(
+                    <button disabled={changingAccess} onClick={() => changeAccess(
                       `/auth/users/${account.id}/status`,
-                      `${account.status === "ACTIVE" ? "Suspend" : "Restore"} access for ${account.email}?`,
+                      account.status === "ACTIVE"
+                        ? `Suspend access for ${account.email} (${account.role})? This signs them out and expires pending invitations they issued. Document grants are retained.`
+                        : `Restore access for ${account.email} (${account.role})? They must sign in again. Retained document grants may become active again.`,
+                      account,
                       account.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE",
                     )}>{account.status === "ACTIVE" ? "Suspend" : "Restore"}</button>
-                    {account.status === "ACTIVE" && <button onClick={() => changeAccess(
+                    {account.status === "ACTIVE" && <button disabled={changingAccess} onClick={() => changeAccess(
                       `/auth/users/${account.id}/revoke-sessions`,
-                      `Sign out ${account.email} on all devices?`,
+                      `Sign out ${account.email} (${account.role}) on all devices? They can sign in again.`,
+                      account,
                     )}>Sign out everywhere</button>}
                   </div>
                 )}
@@ -270,7 +298,7 @@ export default function Members() {
           ))}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {canInvite && (
         <div className="card" style={{ marginTop: 24 }}>
@@ -314,7 +342,7 @@ export default function Members() {
               {invites.map(i => <p key={i.id}>
                 {i.email} · {i.role} · Expires {new Date(i.expiresAt).toLocaleString()}{" "}
                 {(user?.role === "OWNER" || i.createdById === user?.id) &&
-                  <button onClick={() => changeAccess(
+                  <button disabled={changingAccess} onClick={() => changeAccess(
                     `/auth/invites/${i.id}/revoke`, `Revoke the invitation for ${i.email}?`,
                   )}>Revoke</button>}
               </p>)}
