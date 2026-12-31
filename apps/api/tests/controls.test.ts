@@ -46,3 +46,38 @@ test("failed audit rolls back the mutation; failed deliveries remain pending", a
   assert(sent.has(row.id));
   assert.equal(await deliverBatch(endpoint, "test", sink), 0);
 });
+
+test("record rejections do not block new audit events or rotate back into receipts prematurely", async () => {
+  assert.equal(config.env, "test");
+  const { id } = await prisma.household.create({ data: { name: "Replay test" } });
+  const endpoint = new URL("https://monitor.example/");
+  const ids = Array.from({ length: 100 }, () => randomUUID());
+  await prisma.auditLog.createMany({
+    data: ids.map(eventId => ({ id: eventId, householdId: id, action: "retry" })),
+  });
+  const rejected = new Set<string>();
+  const sink: typeof fetch = async (_, options) => {
+    const event = JSON.parse(String(options?.body));
+    if (event.action === "retry") {
+      rejected.add(event.id);
+      return new Response(null, { status: 422 });
+    }
+    return new Response(null, { status: 204 });
+  };
+  await assert.rejects(deliverBatch(endpoint, "test", sink), /individual records/);
+  assert.equal(rejected.size, 100);
+  const fresh = await prisma.auditLog.create({ data: { householdId: id, action: "new" } });
+  rejected.clear();
+  await assert.rejects(deliverBatch(endpoint, "test", sink), /individual records/);
+  assert.equal(rejected.size, 20);
+  assert(await prisma.auditReceipt.findUnique({ where: { eventId: fresh.id } }));
+  assert.equal(await prisma.auditReceipt.count({ where: { eventId: { in: ids } } }), 0);
+  const previous = new Set(rejected);
+  rejected.clear();
+  await assert.rejects(deliverBatch(endpoint, "test", sink), /individual records/);
+  assert([...rejected].every(eventId => !previous.has(eventId)));
+  const success = async () => new Response(null, { status: 204 });
+  for (let i = 0; i < 5; i++) assert.equal(await deliverBatch(endpoint, "test", success), 20);
+  assert.equal(await deliverBatch(endpoint, "test", success), 0);
+  assert.equal(await prisma.auditReceipt.count({ where: { eventId: { in: ids } } }), 100);
+});

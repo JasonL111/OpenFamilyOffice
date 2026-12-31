@@ -336,6 +336,7 @@ enum DocCategory {
 // ── Audit ─────────────────────────────────────────────────────
 
 model AuditLog {
+  rejection   AuditRejection?
   receipt     AuditReceipt?
   id          String    @id @default(cuid())
   householdId String
@@ -356,4 +357,14 @@ model AuditReceipt {
   eventId String   @id
   event   AuditLog @relation(fields: [eventId], references: [id], onDelete: Cascade)
   sentAt  DateTime @default(now())
+}
+
+model AuditRejection {
+  eventId       String   @id
+  event         AuditLog @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  lastStatus    Int
+  attempts      Int      @default(1)
+  lastAttemptAt DateTime @default(now())
+
+  @@index([lastAttemptAt])
 }

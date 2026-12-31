@@ -17,6 +17,7 @@ INSERT INTO "Holding" (id,"accountId","instrumentId",quantity,"updatedAt")
   VALUES ('h1','aa','i',1,now()),('h2','bb','i',2,now());
 \ir ../apps/api/prisma/migrations/20260615000000_security/migration.sql
 \ir ../apps/api/prisma/migrations/20260615010000_audit_receipts/migration.sql
+\ir ../apps/api/prisma/migrations/20261231000000_audit_rejections/migration.sql
 DO $$
 BEGIN
   ASSERT (SELECT count(DISTINCT "instrumentId") FROM "Holding") = 2;
