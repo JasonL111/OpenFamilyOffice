@@ -37,6 +37,8 @@ export default function Members() {
   const [fullName, setFullName] = useState("");
   const [relation, setRelation] = useState("");
   const [email, setEmail] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [memberAdded, setMemberAdded] = useState(false);
 
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [peopleFailed, setPeopleFailed] = useState(false);
@@ -147,6 +149,9 @@ export default function Members() {
 
   const addMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (adding || !accounts) return;
+    setAdding(true);
+    setMemberAdded(false);
     setError("");
     try {
       await api.post("/members", {
@@ -157,9 +162,14 @@ export default function Members() {
       setFullName("");
       setRelation("");
       setEmail("");
+      setMemberAdded(true);
+      setAccounts(null);
       await Promise.all([loadPeople(), refreshInvites()]);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError((err as Error).message + " Check the member list before retrying if the result is uncertain.");
+      await loadPeople();
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -217,6 +227,7 @@ export default function Members() {
     <>
       <h1>Members & Access</h1>
       {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
+      {memberAdded && <p role="status">Member added.</p>}
       {accessNotice && <p role="status">{accessNotice}</p>}
       {peopleFailed && <p role="alert">Could not verify members and login accounts.{" "}
         <button type="button" disabled={changingAccess} onClick={() => loadPeople()}>Retry accounts</button>
@@ -253,17 +264,18 @@ export default function Members() {
 
       <div className="card" style={{ marginTop: 24 }}>
         <h3>Add Member</h3>
-        <form onSubmit={addMember} style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr auto", alignItems: "end" }}>
+        <form onSubmit={addMember} onChange={() => setMemberAdded(false)}
+          style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr 1fr auto", alignItems: "end" }}>
           <label>
-            Full Name * <input value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            Full Name * <input disabled={adding} value={fullName} onChange={(e) => setFullName(e.target.value)} required />
           </label>
           <label>
-            Relation <input value={relation} onChange={(e) => setRelation(e.target.value)} placeholder="e.g. spouse, child" />
+            Relation <input disabled={adding} value={relation} onChange={(e) => setRelation(e.target.value)} placeholder="e.g. spouse, child" />
           </label>
           <label>
-            Email <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            Email <input disabled={adding} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
-          <button type="submit">Add</button>
+          <button type="submit" disabled={adding || !accounts}>Add</button>
         </form>
       </div>
 
@@ -305,11 +317,11 @@ export default function Members() {
           <h3>Invite to Login</h3>
           <form onSubmit={handleInvite} style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr auto auto", alignItems: "end" }}>
             <label>
-              Email <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
+              Email <input type="email" disabled={generating} value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
             </label>
             <label>
               Role{" "}
-              <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as Role)}>
+              <select disabled={generating} value={inviteRole} onChange={(e) => setInviteRole(e.target.value as Role)}>
                 {user?.role === "OWNER" && <option value="ADMIN">ADMIN</option>}
                 <option value="ADVISOR">ADVISOR</option>
                 <option value="MEMBER">MEMBER</option>
@@ -318,7 +330,7 @@ export default function Members() {
             </label>
             <button type="submit" disabled={generating || copying}>Generate Invite</button>
             {inviteRole === "ADMIN" && <label>Fresh owner authenticator code
-              <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
+              <input disabled={generating} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
                 value={otp} onChange={e => setOtp(e.target.value)} required />
             </label>}
           </form>
