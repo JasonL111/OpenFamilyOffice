@@ -4,6 +4,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { config } from "./config.js";
 import { api } from "./routes.js";
+import { ready } from "./readiness.js";
 import { errorHandler, notFound } from "./middleware/error.js";
 
 export function createApp() {
@@ -28,6 +29,11 @@ export function createApp() {
   app.use(express.json());
   app.use(cookieParser());
 
+  // Container probe only. The web proxy forwards /api/ paths.
+  app.get("/ready", async (_req, res) => {
+    const ok = await ready();
+    res.status(ok ? 200 : 503).json({ ok });
+  });
   app.use("/api", api);
 
   app.use(notFound);

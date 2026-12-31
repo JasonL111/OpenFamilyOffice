@@ -78,6 +78,14 @@ Saving at an existing timestamp revises that account's value. The web form recor
 - Test isolated restores on a schedule. Reconcile counts and totals, verify document decryption and grants, invalidate restored sessions and outstanding invitations, check MFA state against personnel records and review audit receipts against the independent archive. Measure recovery time and data loss against approved targets.
 - Rebuild from the frozen lockfile and review image digests, OS package advisories and application advisories before release. Generate an SBOM for the actual runtime image. The JavaScript dependency audit alone does not cover system packages.
 
+### Container readiness
+
+`GET /api/health` reports that the HTTP process is alive. The Compose API health check calls the internal `GET /ready` route on the API container before starting the web service. The bundled web proxy only forwards `/api/` requests. Check readiness directly inside the API container or inspect the container health status.
+
+Readiness checks that the runtime connection is writable and has the essential user, session and audit permissions. It reads PostgreSQL metadata only. A failed check or a two-second deadline returns HTTP 503 with no diagnostic details. Concurrent checks share one query. A timeout does not cancel the underlying query, so probes keep reporting unavailable until that query settles. If this persists, inspect database connectivity, role grants, migrations and connection pool health. Recover the database connection or restart the affected API after addressing the cause.
+
+The startup dependency does not remove a running instance from traffic or restart it when health changes. Monitor the API, storage and ClamAV separately. An unavailable scanner blocks new uploads even when the API is ready. Verify signature freshness before opening uploads.
+
 ### Audit delivery monitoring
 
 The separate worker records the most recent rejection status and attempt count without logging the response body. A transport interruption or a failed receipt write can lead to duplicate delivery. Keep receiver deduplication active across restarts. If the receiver cannot sustain even two requests per run, retries can still stall while new events arrive. Check for future-dated attempts after clock changes and monitor the age of both queues. A receipt marks delivery even if a prior rejection row remains. Use this query under the audit role to monitor unresolved delivery by status. A null status indicates an event without a recorded rejection.
