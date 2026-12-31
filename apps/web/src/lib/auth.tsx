@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { Role, SessionUser } from "@fo/shared";
-import { api } from "./api";
+import { api, invalidateSession, sessionCookieChanged, sessionVersion, watchSession } from "./api";
 
 interface InviteResult {
   token: string;
@@ -31,20 +31,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const initial = sessionVersion();
+    const unsubscribe = watchSession(() => {
+      setUser(null);
+      setLoading(false);
+    });
     api.get<SessionUser>("/auth/me")
-      .then(result => { if (active) setUser(result); })
-      .catch(() => { if (active) setUser(null); })
+      .then(result => {
+        if (active && initial === sessionVersion()) setUser(result);
+      })
+      .catch(() => { /* Start signed out when the session cannot be verified. */ })
       .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; unsubscribe(); };
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    let checking = false;
+    const version = sessionVersion();
+    // Reconcile idle tabs and pages restored from the browser's back/forward cache.
+    const check = async () => {
+      if (checking || document.hidden || version !== sessionVersion()) return;
+      checking = true;
+      try {
+        const current = await api.get<SessionUser>("/auth/me");
+        if (active && version === sessionVersion() &&
+          (current.id !== user.id || current.householdId !== user.householdId ||
+           current.role !== user.role || current.email !== user.email)) {
+          invalidateSession();
+        }
+      } catch {
+        // The API wrapper handles 401. Do not treat a transient outage as a logout.
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = window.setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    window.addEventListener("focus", check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [user]);
+
   const login: AuthState["login"] = async (email, password, otp) => {
-    setUser(await api.post<SessionUser>("/auth/login", { email, password, otp }));
+    const result = await api.post<SessionUser>("/auth/login", { email, password, otp });
+    sessionCookieChanged();
+    setUser(result);
   };
 
   const logout = async () => {
     await api.post("/auth/logout");
-    setUser(null);
+    sessionCookieChanged();
   };
 
   const register: AuthState["register"] = async (email, password, token, otp, enrollment) => {
@@ -52,6 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email, password, token, otp, enrollment,
     });
     if ("enrollment" in result) return result;
+    sessionCookieChanged();
     setUser(result);
     return null;
   };
