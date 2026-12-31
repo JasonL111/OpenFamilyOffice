@@ -9,6 +9,16 @@
 | Member | Explicit grants | No | No |
 | Viewer | None | No | No |
 
+### Find a document
+
+Use **Search titles** and **Filter by category** together to narrow the list. Titles match a case-insensitive substring. The browser filters the documents returned for the current user. The application keeps the filters in page memory and leaves them out of URLs, saved preferences and API requests. **Clear filters** restores the full visible list.
+
+After a successful upload the filters reset to show the new item. If an upload or access change succeeds but the list cannot refresh, use **Retry list**. This reads the list again without repeating the write. Titles can use up to 180 UTF-16 code units, including up to 180 common Chinese characters. Some characters such as emoji use two code units.
+
+### Review access
+
+Save or cancel an open access editor before switching documents or filters. Refreshing the same document revision keeps your selections. If the revision changes, the item disappears or the list cannot be verified, reopen **Manage access** from a refreshed list before making further changes.
+
 The manager's **Manage access** action replaces the additional reader list. It identifies the uploading advisor, whose own access is independent of any additional grant. A stale edit is rejected.
 
 Suspending an account blocks new requests and preserves existing grants. Managers can review suspended members and advisors in **Manage access**. Leave a reader checked to keep the grant for reactivation, or uncheck it to revoke the grant. A suspended account cannot receive new grants. Review grants before reactivating an account.

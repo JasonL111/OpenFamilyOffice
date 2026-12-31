@@ -128,6 +128,29 @@ test("vault encrypts files, restricts downloads and grants by family and role", 
   }
 });
 
+test("document titles accept 180 Chinese or English characters and reject 181", async t => {
+  assert.equal(config.env, "test");
+  const { id: householdId } = await prisma.household.create({ data: { name: "Title limits" } });
+  const owner = await account(householdId, "OWNER");
+  const client = request(createApp());
+  const upload = (title: string) => client.post("/api/documents")
+    .set("Cookie", owner.cookie).set("Origin", config.webOrigin)
+    .field("title", title).attach("file", fixture, "statement.pdf");
+  t.after(async () => {
+    const rows = await prisma.document.findMany({ where: { householdId } });
+    await prisma.document.deleteMany({ where: { householdId } });
+    for (const row of rows) await remove(row);
+  });
+  for (const letter of ["A", "税"]) {
+    const title = letter.repeat(180);
+    const result = await upload(title).expect(201);
+    assert.equal(result.body.title, title);
+    await upload(title + letter).expect(400);
+  }
+  assert.equal(await prisma.document.count({ where: { householdId } }), 2);
+  assert.equal(await prisma.auditLog.count({ where: { householdId, action: "document.upload" } }), 2);
+});
+
 test("scanner accepts only a clean verdict and sends all file bytes", async t => {
   const responses = ["stream: OK\0", "stream: sample FOUND\0", "stream: ERROR\0", ""];
   const length = Buffer.alloc(4);
