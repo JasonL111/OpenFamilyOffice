@@ -156,3 +156,44 @@ test("valuations preserve distinct milliseconds and report the last balance of e
   await checkReports([["2024-02-29", "12.03"], ["2024-03-01", "14.05"]]);
   assert.equal(await audits(), 5);
 });
+
+test("concurrent first holdings share a ticker without losing positions or audit records", async () => {
+  assert.equal(config.env, "test");
+  const { id: householdId } = await prisma.household.create({ data: { name: "Shared ticker", baseCurrency: "USD" } });
+  const owner = await actor(householdId, "OWNER");
+  const accounts = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    prisma.account.create({ data: { householdId, type: "BROKERAGE", name: `Broker ${i}` } })));
+  const save = (accountId: string, fields: object) =>
+    owner.post("/portfolio/holdings", { accountId, assetClass: "FUND", quantity: "1", ...fields });
+  const fund = { instrumentName: "Original fund", symbol: "SHARED" };
+  const created = await Promise.all(accounts.map(({ id }, i) =>
+    save(id, { ...fund, quantity: String(i + 1) }).expect(201)));
+  const instruments = await prisma.instrument.findMany({ where: { householdId } });
+  assert.equal(instruments.length, 1);
+  const instrumentId = instruments[0].id;
+  const rows = await prisma.holding.findMany({ where: { householdId } });
+  assert.equal(rows.length, accounts.length);
+  created.forEach(({ body }, i) => {
+    const row = rows.find(r => r.id === body.id);
+    assert.equal(row?.accountId, accounts[i].id);
+    assert.equal(row?.instrumentId, instrumentId);
+    assert.equal(row?.quantity.toFixed(), String(i + 1));
+  });
+  const auditWhere = { householdId, action: "holding.create", targetType: "Holding" };
+  const log = await prisma.auditLog.findMany({ where: auditWhere });
+  assert.deepEqual(log.map(entry => entry.targetId).sort(), rows.map(row => row.id).sort());
+
+  const reused = await save(accounts[0].id, { ...fund, instrumentName: "Other name" }).expect(201);
+  assert.equal(reused.body.instrumentId, instrumentId);
+  assert.equal(reused.body.instrument.name, fund.instrumentName);
+  const untickered = { instrumentName: "Private fund" };
+  const first = await save(accounts[0].id, untickered).expect(201);
+  const second = await save(accounts[1].id, untickered).expect(201);
+  assert.equal(new Set([instrumentId, first.body.instrumentId, second.body.instrumentId]).size, 3);
+
+  await prisma.instrument.update({ where: { id: instrumentId }, data: { currency: "EUR" } });
+  await save(accounts[0].id, fund).expect(409);
+  assert.equal(await prisma.instrument.count({ where: { householdId } }), 3);
+  assert.equal(await prisma.holding.count({ where: { householdId } }), accounts.length + 3);
+  assert.equal(await prisma.auditLog.count({ where: auditWhere }), accounts.length + 3);
+});
