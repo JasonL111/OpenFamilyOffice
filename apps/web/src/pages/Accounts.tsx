@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { formatAmount, type AccountType } from "@fo/shared";
 import { api } from "../lib/api";
 
@@ -17,7 +18,12 @@ const ACCOUNT_TYPES: AccountType[] = [
 ];
 
 export default function Accounts() {
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [params] = useSearchParams();
+  const missingOnly = params.get("valuation") === "missing";
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [listError, setListError] = useState("");
+  const missing = accounts?.filter(account => !account.valuations.length) ?? [];
+  const visible = missingOnly ? missing : (accounts ?? []);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [type, setType] = useState<AccountType>("BANK");
@@ -26,18 +32,21 @@ export default function Accounts() {
 
   const [draft, setDraft] = useState<{ accountId: string; date: string; amount: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const selected = accounts.find(a => a.id === draft?.accountId);
+  const selected = visible.find(a => a.id === draft?.accountId);
   const latest = selected?.valuations[0];
   const listVersion = useRef(0);
 
   const load = async (saved = false) => {
     const version = ++listVersion.current;
+    setAccounts(null);
+    setListError("");
     try {
       const rows = await api.get<Account[]>("/accounts");
       if (version === listVersion.current) setAccounts(rows);
     } catch (err) {
       if (version === listVersion.current) {
-        setError(saved ? "Saved, but the account list could not refresh. Reload to see current values." : (err as Error).message);
+        setListError(saved ? "Saved, but the account list could not refresh." :
+          (err as Error).message || "Could not load accounts.");
       }
     }
   };
@@ -48,7 +57,7 @@ export default function Accounts() {
 
   const createAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || !accounts) return;
     setSaving(true);
     setError("");
     try {
@@ -105,17 +114,29 @@ export default function Accounts() {
             <option value="">Household</option>
             {members.map(m => <option key={m.id} value={m.id}>{m.fullName}</option>)}
           </select></label>
-          <button type="submit" disabled={saving}>Add</button>
+          <button type="submit" disabled={saving || !accounts}>Add</button>
         </form>
       </div>
 
-      <div className="card">
+      {listError && <p role="alert">
+        {listError} <button type="button" onClick={() => load()}>Retry account list</button>
+      </p>}
+      {!accounts && !listError && <p role="status">Loading accounts…</p>}
+      {accounts && <div className="card">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, justifyContent: "space-between", alignItems: "center" }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>{missingOnly ? "Missing valuations" : "All accounts"}</h2>
+          {accounts.length > 0 && <span role="status">
+            {accounts.length - missing.length} of {accounts.length} {accounts.length === 1 ? "account" : "accounts"} valued
+          </span>}
+          {missingOnly ? <Link to="/accounts">Show all accounts</Link> :
+            missing.length > 0 && <Link to="/accounts?valuation=missing">Show missing valuations</Link>}
+        </div>
         <table>
           <thead>
             <tr><th>Name</th><th>Type</th><th>Currency</th><th>Latest Value</th><th></th></tr>
           </thead>
           <tbody>
-            {accounts.map((a) => (
+            {visible.map((a) => (
               <tr key={a.id}>
                 <td>{a.name}</td>
                 <td>{a.type}</td>
@@ -130,10 +151,12 @@ export default function Accounts() {
                   onClick={() => editValuation(a.id)}>Record Valuation</button></td>
               </tr>
             ))}
-            {accounts.length === 0 && <tr><td colSpan={5} style={{ color: "var(--muted)" }}>No accounts yet.</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={5} style={{ color: "var(--muted)" }}>
+              {accounts.length === 0 ? "No accounts yet." : "All accounts have a valuation."}
+            </td></tr>}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {draft && selected && (
         <div className="card" style={{ marginTop: 16 }}>
