@@ -14,6 +14,16 @@ Allow time for table scans and exclusive locks during migration `20261231010000_
 
 With Compose, rebuild the images and check that both migration and grants jobs succeeded before reopening the API and web service. Verify totals against source records. The financial constraints alone require no changes to MFA or stored files.
 
+### Enable manual portfolio prices
+
+Existing installations need the updated [runtime grants](../ops/runtime.sql) before accepting prices. Run the Compose grants job again during the upgrade, or apply the script as the database owner with the current application role password. Check that `fo_runtime` has SELECT and INSERT on `Price` and cannot update or delete its rows. This feature requires no schema migration. The API readiness probe alone does not verify price permissions.
+
+Owners and administrators can choose **Record price** on a holding in **Portfolio**. Verify the instrument and the number of affected positions before saving. The unit price applies across all accounts holding that instrument in the household. Each save appends a new observation at server time. Correct mistakes by recording another price. No market data is fetched. Check the displayed UTC timestamps before relying on the report.
+
+Prices use the household base currency and accept signed decimal strings with up to 20 integer and 8 fractional digits. Zero is a recorded price. The server checks the version shown to the editor. If another price was saved or the outcome is uncertain, cancel and refresh before submitting a new observation. Investigate future timestamps and clock discrepancies before retrying. Each new price and its audit event commit together.
+
+The manager view uses a single database snapshot for holdings, prices and class totals. Missing prices or inconsistent currencies withhold class totals while keeping the rows visible for review. Account valuations remain the source for dashboard net worth. Changes to prices alone do not change that figure.
+
 ## Upgrade from the JWT version
 
 Plan a maintenance window. Stop all writers and turn off the old web/API containers before upgrading. Keep the original Compose project name so the same volumes are mounted. Never run the old and new APIs against one database.
@@ -43,7 +53,7 @@ All sessions for that user and unused, unexpired invitations they issued are rev
 | Operation | OWNER | ADMIN | ADVISOR | MEMBER | VIEWER |
 |---|---|---|---|---|---|
 | Household financial summaries | Yes | Yes | Yes | Yes | Yes |
-| Accounts, holdings, members and notes | Yes | Yes | No | No | No |
+| Accounts, holdings, prices, members and notes | Yes | Yes | No | No | No |
 | Read documents | All | All | Own uploads and grants | Grants | No |
 | Upload | Yes | Yes | Yes | No | No |
 | Manage document readers | Yes | Yes | No | No | No |
