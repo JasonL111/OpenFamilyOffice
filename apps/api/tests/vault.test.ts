@@ -104,7 +104,9 @@ test("scanner accepts only a clean verdict and sends all file bytes", async t =>
       message = Buffer.concat([message, part]);
       if (message.length >= expected.length) {
         assert.deepEqual(message, expected);
-        socket.end(responses.shift());
+        const response = responses.shift();
+        assert.notEqual(response, undefined);
+        socket.end(response ?? "");
       }
     });
   });

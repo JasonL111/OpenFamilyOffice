@@ -9,7 +9,7 @@ import { audit } from "../src/middleware/audit.js";
 import type { Request } from "express";
 
 test("production config fails closed without HTTPS, separate keys, secure cookies and scanner", () => {
-  const run = (patch: Record<string,string>) => spawnSync(process.execPath,
+  const run = (patch: NodeJS.ProcessEnv) => spawnSync(process.execPath,
     ["--import", "tsx", "src/config.ts"], {
       env: { ...process.env, NODE_ENV: "production", WEB_ORIGIN: "https://family.example",
         COOKIE_SECURE: "true", CLAMAV_HOST: "scanner", ...patch },
