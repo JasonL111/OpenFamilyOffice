@@ -13,12 +13,15 @@ import { readDocument, remove, store } from "./storage.js";
 export const documentsRouter = Router();
 documentsRouter.use(authenticate, authorize("OWNER", "ADMIN", "ADVISOR", "MEMBER"));
 
+// Multipart counts UTF-8 bytes. A UTF-16 code unit in a valid title needs at most three.
+const titleLimit = 180;
+
 // Bound per-process memory used for scanning and authenticated decryption.
 // Keep plaintext out of temporary files and never stream unverified bytes.
 let active = 0;
 const parse = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: uploadLimit, files: 1, fields: 5, parts: 7, fieldSize: 512, fieldNameSize: 64 },
+  limits: { fileSize: uploadLimit, files: 1, fields: 5, parts: 7, fieldSize: titleLimit * 3, fieldNameSize: 64 },
 }).single("file");
 function transfer(kind: "upload" | "download", handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler {
   return async (req, res, next) => {
@@ -49,7 +52,7 @@ function transfer(kind: "upload" | "download", handler: (req: Request, res: Resp
 
 const id = z.string().trim().min(1).max(100);
 const docMeta = z.object({
-  title: z.string().trim().min(1).max(180).regex(/^[^\x00-\x1f\x7f]+$/),
+  title: z.string().trim().min(1).max(titleLimit).regex(/^[^\x00-\x1f\x7f]+$/),
   category: z.enum([
     "LEGAL", "TAX", "INSURANCE", "ESTATE",
     "STATEMENT", "CONTRACT", "IDENTITY", "OTHER",
