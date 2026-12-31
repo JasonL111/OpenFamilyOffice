@@ -9,6 +9,7 @@ const links = [
   { to: "/portfolio", label: "Portfolio" },
   { to: "/documents", label: "Documents" },
   { to: "/members", label: "Members" },
+  { to: "/sessions", label: "Sessions" },
 ];
 
 export default function Layout() {
