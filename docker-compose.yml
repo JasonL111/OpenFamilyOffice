@@ -1,43 +1,86 @@
-# Self-hosted family office. One command brings up db + api + web.
-#   cp .env.example .env   # then edit secrets
-#   docker compose up -d --build
+x-postgres: &postgres postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+
 services:
   db:
-    image: postgres:16-alpine
+    image: *postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_DB: ${POSTGRES_DB:?required}
     volumes:
       - db_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
+    networks: [database]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: migrate
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    networks: [database]
+
+  grants:
+    image: *postgres
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?required}
+    volumes:
+      - ./ops/runtime.sql:/runtime.sql:ro
+    command: ["psql", "-X", "-h", "db", "-f", "/runtime.sql"]
+    networks: [database]
+
+  scanner:
+    image: clamav/clamav:stable@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
+    restart: unless-stopped
+    networks: [scanning, updates]
+    volumes:
+      - signatures:/var/lib/clamav
 
   api:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      target: runtime
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      grants:
+        condition: service_completed_successfully
+      scanner:
+        condition: service_started
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
-      COOKIE_SECURE: ${COOKIE_SECURE}
-      NODE_ENV: production
-      API_PORT: 4000
-      WEB_ORIGIN: ${WEB_ORIGIN}
-      DATA_DIR: /data
+      DATABASE_URL: postgresql://fo_runtime:${APP_DB_PASSWORD}@db:5432/${POSTGRES_DB}
+      VAULT_KEY: ${VAULT_KEY:?required}
+      MFA_KEY: ${MFA_KEY:?required}
+      COOKIE_SECURE: "true"
+      WEB_ORIGIN: ${WEB_ORIGIN:?required}
+      CLAMAV_HOST: scanner
     volumes:
-      - doc_data:/data   # uploaded documents live here, on YOUR disk
+      - doc_data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [database, frontend, scanning]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok ? 0 : 1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
 
   web:
     build:
@@ -45,10 +88,25 @@ services:
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    secrets: [tls_cert, tls_key]
     ports:
-      - "8080:80"        # open http://localhost:8080
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8443}:443"
+    networks: [frontend, ingress]
 
+networks:
+  database: { internal: true }
+  frontend: { internal: true }
+  scanning: { internal: true }
+  updates: {}
+  ingress: {}
 volumes:
   db_data:
   doc_data:
+  signatures:
+secrets:
+  tls_cert:
+    file: ./secrets/fullchain.pem
+  tls_key:
+    file: ./secrets/privkey.pem

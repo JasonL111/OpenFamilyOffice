@@ -6,14 +6,14 @@ import { authorize } from "../../middleware/authorize.js";
 import { audit } from "../../middleware/audit.js";
 
 export const membersRouter = Router();
-membersRouter.use(authenticate);
+membersRouter.use(authenticate, authorize("OWNER", "ADMIN"));
 
 const memberInput = z.object({
-  fullName: z.string().min(1),
-  relation: z.string().optional(),
+  fullName: z.string().trim().min(1).max(200),
+  relation: z.string().max(100).optional(),
   email: z.string().email().optional(),
   dateOfBirth: z.coerce.date().optional(),
-  notes: z.string().optional(),
+  notes: z.string().max(4000).optional(),
 });
 
 membersRouter.get("/", async (req, res, next) => {
@@ -28,13 +28,16 @@ membersRouter.get("/", async (req, res, next) => {
   }
 });
 
-membersRouter.post("/", authorize("OWNER", "ADMIN"), async (req, res, next) => {
+membersRouter.post("/", async (req, res, next) => {
   try {
     const data = memberInput.parse(req.body);
-    const member = await prisma.member.create({
-      data: { ...data, householdId: req.session!.householdId },
+    const member = await prisma.$transaction(async tx => {
+      const created = await tx.member.create({
+        data: { ...data, householdId: req.session!.householdId },
+      });
+      await audit(req, "member.create", { type: "Member", id: created.id }, undefined, tx);
+      return created;
     });
-    await audit(req, "member.create", { type: "Member", id: member.id });
     res.status(201).json(member);
   } catch (e) {
     next(e);

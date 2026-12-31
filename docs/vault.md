@@ -1,0 +1,36 @@
+# Document vault
+
+## Access and limits
+
+| Role | Read | Upload | Manage readers and links |
+| --- | --- | --- | --- |
+| Owner, admin | All household documents | Yes | Yes |
+| Advisor | Own uploads and explicit grants | Yes | No |
+| Member | Explicit grants | No | No |
+| Viewer | None | No | No |
+
+The manager's **Manage access** action replaces the additional reader list. It cannot revoke the uploading advisor's own access. Suspend the account to stop access immediately for future requests. Review grants before reactivation. A stale edit is rejected. A download audit event ending in `sent` records completion at the server socket, not receipt by a person.
+
+Each household can store up to 10,000 documents or 5 GiB of content, whichever comes first. New uploads must be PDF, PNG or JPEG, up to 20 MiB. Extension, declared type and file signatures are checked. These checks cannot prove a document is safe to open. Production requires a clean clamd verdict. Isolate the scanner on a trusted private network because the clamd protocol transmits file bytes without TLS. Keep its definitions current, configure limits for the largest supported file, and alert on unavailable or stale scanning. Do not expose port 3310 to the host or internet. Development and tests skip scanning only when `CLAMAV_HOST` is unset.
+
+Each document has an independent random data key. AES-256-GCM protects both the file contents and the wrapped key, binding them to the household, document and immutable storage metadata. The service checks authentication before responding. Restrict the application's `VAULT_KEY` to the API and recovery operators and back it up separately. Changing this value in place makes existing files unreadable. This release does not automate key rotation. Encrypt database, filesystem, backups and scanner scratch space separately. Database titles and related metadata remain readable to privileged database users.
+
+## Upgrading a plaintext vault
+
+1. Stop writes and keep the web service offline. Verify a consistent encrypted backup of the old database and document volume. Include previous keys for any already encrypted files. Account for enough disk space for both copies. Confirm that the API runtime user can read and write the documents directory. Older installations may have files owned by root.
+2. Apply the database migration described in the main README. Ensure clamd is ready. Legacy files can reach 50 MiB, so check `StreamMaxLength`, `MaxFileSize`, `MaxScanSize` and any archive limits. Enable limit alerts and review scanner logs.
+3. Run the following commands with the new API service environment and the original volume mounted. Each run scans plaintext, writes separate encrypted copies, verifies their contents and records successful conversions. A second run should report zero conversions and the same verified count. API reads exclude unconverted rows.
+
+   ```sh
+   docker compose run --rm api node dist/modules/documents/migrate.js
+   docker compose run --rm api node dist/modules/documents/migrate.js
+   ```
+
+4. Stop on any error. Investigate rejected content in quarantine. For an interrupted write, preserve both the UUID original and its corresponding `.v1` file. Verify the original against backup before moving a partial copy aside. Rerun with the same key. The tool does not overwrite existing encrypted files.
+5. Rehearse restoring a fresh encrypted backup in isolation. Verify counts, grants and representative downloads. Only after approval, remove matching unencrypted originals with the following explicit step. It verifies each encrypted copy against its original again before deletion.
+
+   ```sh
+   docker compose run --rm api node dist/modules/documents/migrate.js --purge-legacy
+   ```
+
+6. Reconcile the directory with database storage keys and inspect orphaned files, stale snapshots and old backups according to the retention policy. Unlinking a file cannot guarantee erasure from storage media. Resume access only after checking permissions and downloads.

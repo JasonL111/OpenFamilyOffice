@@ -31,11 +31,12 @@ model Household {
 
   users        User[]
   inviteTokens InviteToken[]
-  members     Member[]
-  entities    Entity[]
-  accounts    Account[]
-  documents   Document[]
-  auditLogs   AuditLog[]
+  members      Member[]
+  entities     Entity[]
+  instruments  Instrument[]
+  accounts     Account[]
+  documents    Document[]
+  auditLogs    AuditLog[]
 }
 
 model User {
@@ -43,11 +44,15 @@ model User {
   householdId  String
   household    Household  @relation(fields: [householdId], references: [id], onDelete: Cascade)
   email        String     @unique
-  passwordHash String?    // null when the user authenticates via OIDC/SSO
+  mfaSecret    String?
+  mfaLastStep  Int?
+  sessions     Session[]
+  uploads      Document[]
+  passwordHash String? // null when the user authenticates via OIDC/SSO
   oidcSubject  String?    @unique // reserved for future SSO; unused in v1
   role         Role       @default(VIEWER)
   status       UserStatus @default(ACTIVE)
-  member       Member?    @relation(fields: [memberId], references: [id])
+  member       Member?    @relation(fields: [memberId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   memberId     String?    @unique
   lastLoginAt  DateTime?
   createdAt    DateTime   @default(now())
@@ -55,14 +60,29 @@ model User {
 
   auditLogs    AuditLog[]
   inviteTokens InviteToken[]
+
+  @@unique([memberId, householdId])
+  @@unique([id, householdId])
+}
+
+model Session {
+  tokenHash   String   @id
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        Role
+  householdId String
+  expiresAt   DateTime
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 enum Role {
-  OWNER   // principal / head of the family
-  ADMIN   // family office manager
+  OWNER // principal / head of the family
+  ADMIN // family office manager
   ADVISOR // external advisor, lawyer, accountant
-  MEMBER  // family member
-  VIEWER  // read-only
+  MEMBER // family member
+  VIEWER // read-only
 }
 
 enum UserStatus {
@@ -72,36 +92,38 @@ enum UserStatus {
 }
 
 model InviteToken {
-  id          String     @id @default(cuid())
-  token       String     @unique
+  id          String    @id @default(cuid())
+  tokenHash   String    @unique
   householdId String
-  household   Household  @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  role        Role       @default(MEMBER)
-  email       String?    // if set, only this email may use the token
+  household   Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  role        Role      @default(MEMBER)
+  email       String
   createdById String
-  createdBy   User       @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy   User      @relation(fields: [createdById, householdId], references: [id, householdId], onDelete: Cascade, onUpdate: Restrict)
   usedAt      DateTime?
   expiresAt   DateTime
-  createdAt   DateTime   @default(now())
+  createdAt   DateTime  @default(now())
 
-  @@index([token])
   @@index([householdId])
 }
 
 // A person in the family. May or may not have a login (User) account.
 model Member {
-  id            String    @id @default(cuid())
+  id            String     @id @default(cuid())
   householdId   String
-  household     Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  household     Household  @relation(fields: [householdId], references: [id], onDelete: Cascade)
   fullName      String
-  relation      String?   // e.g. "spouse", "child", "advisor"
+  relation      String? // e.g. "spouse", "child", "advisor"
   email         String?
   dateOfBirth   DateTime?
   notes         String?
   user          User?
-  ownedAccounts Account[] @relation("MemberAccounts")
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  ownedAccounts Account[]  @relation("MemberAccounts")
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  documents     Document[]
+
+  @@unique([id, householdId])
 }
 
 // Legal structures. Module not built in v1, but assets can already be
@@ -117,6 +139,9 @@ model Entity {
   ownedAccounts Account[]  @relation("EntityAccounts")
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
+  documents     Document[]
+
+  @@unique([id, householdId])
 }
 
 enum EntityType {
@@ -138,10 +163,10 @@ model Account {
   currency    String      @default("USD")
   institution String?
 
-  // Ownership: exactly one of member / entity.
-  ownerMember   Member? @relation("MemberAccounts", fields: [ownerMemberId], references: [id])
+  // Ownership: at most one of member / entity.
+  ownerMember   Member? @relation("MemberAccounts", fields: [ownerMemberId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   ownerMemberId String?
-  ownerEntity   Entity? @relation("EntityAccounts", fields: [ownerEntityId], references: [id])
+  ownerEntity   Entity? @relation("EntityAccounts", fields: [ownerEntityId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   ownerEntityId String?
 
   holdings     Holding[]
@@ -149,7 +174,9 @@ model Account {
   valuations   Valuation[]
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
+  documents    Document[]
 
+  @@unique([id, householdId])
   @@index([householdId])
 }
 
@@ -167,17 +194,21 @@ enum AccountType {
 
 // A tradable/holdable instrument shared as a price reference.
 model Instrument {
-  id         String     @id @default(cuid())
-  symbol     String?
-  name       String
-  assetClass AssetClass
-  currency   String     @default("USD")
-  holdings   Holding[]
-  prices     Price[]
-  createdAt  DateTime   @default(now())
-  updatedAt  DateTime   @updatedAt
+  // Only unreferenced legacy instruments may be unassigned.
+  householdId String?
+  household   Household? @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  id          String     @id @default(cuid())
+  symbol      String?
+  name        String
+  assetClass  AssetClass
+  currency    String     @default("USD")
+  holdings    Holding[]
+  prices      Price[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
 
-  @@unique([symbol, assetClass])
+  @@unique([id, householdId])
+  @@unique([householdId, symbol, assetClass])
 }
 
 enum AssetClass {
@@ -194,11 +225,12 @@ enum AssetClass {
 
 // A position held within an account.
 model Holding {
+  householdId  String
   id           String     @id @default(cuid())
   accountId    String
-  account      Account    @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account      Account    @relation(fields: [accountId, householdId], references: [id, householdId], onDelete: Cascade, onUpdate: Restrict)
   instrumentId String
-  instrument   Instrument @relation(fields: [instrumentId], references: [id])
+  instrument   Instrument @relation(fields: [instrumentId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   quantity     Decimal    @db.Decimal(28, 8)
   costBasis    Decimal?   @db.Decimal(28, 2)
   createdAt    DateTime   @default(now())
@@ -268,14 +300,20 @@ model Document {
   category    DocCategory @default(OTHER)
 
   // The file lives on disk / object storage; we keep metadata + a pointer.
-  storageKey String
-  mimeType   String
-  sizeBytes  Int
+  encryptionVersion Int      @default(0)
+  readerIds         String[] @default([])
+  storageKey        String
+  mimeType          String
+  sizeBytes         Int
 
   // Optional links to what the document concerns.
+  relatedMember    Member?  @relation(fields: [relatedMemberId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   relatedMemberId  String?
+  relatedEntity    Entity?  @relation(fields: [relatedEntityId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   relatedEntityId  String?
+  relatedAccount   Account? @relation(fields: [relatedAccountId, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   relatedAccountId String?
+  uploadedBy       User?    @relation(fields: [uploadedById, householdId], references: [id, householdId], onDelete: Restrict, onUpdate: Restrict)
   uploadedById     String?
 
   createdAt DateTime @default(now())
@@ -298,12 +336,13 @@ enum DocCategory {
 // ── Audit ─────────────────────────────────────────────────────
 
 model AuditLog {
+  receipt     AuditReceipt?
   id          String    @id @default(cuid())
   householdId String
   household   Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
   user        User?     @relation(fields: [userId], references: [id])
   userId      String?
-  action      String    // e.g. "account.create", "document.download"
+  action      String // e.g. "account.create", "document.download"
   targetType  String?
   targetId    String?
   ip          String?
@@ -311,4 +350,10 @@ model AuditLog {
   createdAt   DateTime  @default(now())
 
   @@index([householdId, createdAt])
+}
+
+model AuditReceipt {
+  eventId String   @id
+  event   AuditLog @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sentAt  DateTime @default(now())
 }

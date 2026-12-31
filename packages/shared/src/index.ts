@@ -22,13 +22,24 @@ export interface SessionUser {
   householdId: string;
 }
 
+// Fixed, two-place decimal strings on the wire. Never coerce these to a
+// JavaScript number for arithmetic, form submissions or display.
 export interface NetWorth {
-  assets: number;
-  liabilities: number;
-  netWorth: number;
+  assets: string;
+  liabilities: string;
+  netWorth: string;
+  currency: string;
+  partial: boolean;
 }
 
 export interface NetWorthHistoryPoint {
   date: string;
-  netWorth: number;
+  netWorth: string;
+  currency: string;
+}
+
+export function formatAmount(value: string, currency: string) {
+  const [units, fraction] = value.split(".");
+  const grouped = units.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${fraction}`;
 }

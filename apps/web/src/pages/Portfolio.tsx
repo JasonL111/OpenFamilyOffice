@@ -27,8 +27,8 @@ export default function Portfolio() {
   const [quantity, setQuantity] = useState("");
 
   const load = () => {
-    api.get<Holding[]>("/portfolio/holdings").then(setHoldings).catch(() => {});
-    api.get<Account[]>("/accounts").then(setAccounts).catch(() => {});
+    api.get<Holding[]>("/portfolio/holdings").then(setHoldings).catch(err => setError(err.message));
+    api.get<Account[]>("/accounts").then(setAccounts).catch(err => setError(err.message));
   };
   useEffect(() => { load(); }, []);
 
@@ -41,7 +41,7 @@ export default function Portfolio() {
         instrumentName,
         symbol: symbol || undefined,
         assetClass,
-        quantity: Number(quantity),
+        quantity,
       });
       setAccountId("");
       setInstrumentName("");
@@ -88,7 +88,7 @@ export default function Portfolio() {
           <label>Class <select value={assetClass} onChange={(e) => setAssetClass(e.target.value as AssetClass)}>
             {ASSET_CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select></label>
-          <label>Quantity <input type="number" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} required /></label>
+          <label>Quantity <input type="text" inputMode="decimal" pattern="[0-9]{1,20}([.][0-9]{1,8})?" title="Enter a positive quantity with up to 8 decimal places" value={quantity} onChange={(e) => setQuantity(e.target.value)} required /></label>
           <button type="submit">Add</button>
         </form>
       </div>

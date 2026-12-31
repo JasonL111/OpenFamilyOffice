@@ -1,95 +1,45 @@
 import { useEffect, useState } from "react";
-import type { NetWorth, NetWorthHistoryPoint } from "@fo/shared";
+import { formatAmount, type NetWorth, type NetWorthHistoryPoint } from "@fo/shared";
 import { api } from "../lib/api";
 
-const fmt = (n: number) =>
-  n.toLocaleString(undefined, {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  });
-
+// Keep balances exact even when two very large amounts differ by one cent.
+// Only the plotted pixel offsets need to be converted to JS numbers.
 function Sparkline({ data }: { data: NetWorthHistoryPoint[] }) {
-  const W = 600;
-  const H = 220;
-  const PX = 48;
-  const PY = 24;
-  const plotW = W - PX * 2;
-  const plotH = H - PY * 2;
-
-  const values = data.map((d) => d.netWorth);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const range = max - min || 1;
-
-  const x = (i: number) => PX + (i / (data.length - 1 || 1)) * plotW;
-  const y = (v: number) => PY + plotH - ((v - min) / range) * plotH;
-
-  const points = data.map((d, i) => `${x(i)},${y(d.netWorth)}`).join(" ");
-
-  const ticks = 5;
-  const step = range / (ticks - 1 || 1);
+  const values = data.map(d => BigInt(d.netWorth.replace(".", "")));
+  const min = values.reduce((a, b) => a < b ? a : b);
+  const max = values.reduce((a, b) => a > b ? a : b);
+  const steps = max - min >= 4n ? 4 : Number(max - min);
+  const ticks = Array.from({ length: steps + 1 }, (_, i) => {
+    const cents = min + (max - min) * BigInt(i) / BigInt(steps || 1);
+    const digits = (cents < 0n ? -cents : cents).toString().padStart(3, "0");
+    const label = (cents < 0n ? "-" : "") + digits.slice(0, -2) + "." + digits.slice(-2);
+    return { cents, label: formatAmount(label, data[0].currency) };
+  });
+  const left = Math.max(...ticks.map(t => t.label.length)) * 7 + 12;
+  const x = (i: number) => left + i / (data.length - 1) * (592 - left);
+  const y = (value: bigint) => max === min ? 96 : 176 - Number((value - min) * 1600n / (max - min)) / 10;
+  const points = values.map((v, i) => `${x(i)},${y(v)}`).join(" ");
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxHeight: 260 }}>
-      {Array.from({ length: ticks }, (_, i) => {
-        const v = min + step * i;
-        const yy = y(v);
-        return (
-          <g key={i}>
-            <line
-              x1={PX}
-              y1={yy}
-              x2={W - PX}
-              y2={yy}
-              stroke="var(--border, #e5e7eb)"
-              strokeWidth={1}
-            />
-            <text
-              x={PX - 6}
-              y={yy}
-              textAnchor="end"
-              dominantBaseline="middle"
-              fill="var(--muted, #9ca3af)"
-              fontSize={11}
-            >
-              {fmt(v)}
-            </text>
-          </g>
-        );
-      })}
-      <polyline
-        points={points}
-        fill="none"
-        stroke="var(--accent, #3b82f6)"
-        strokeWidth={2}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
-      {data.map((d, i) => (
-        <circle key={d.date} cx={x(i)} cy={y(d.netWorth)} r={3} fill="var(--accent, #3b82f6)" />
+    <svg viewBox="0 0 600 210" style={{ width: "100%", maxHeight: 260 }}>
+      {ticks.map(({ cents, label }) => (
+        <g key={label}>
+          <line x1={left} y1={y(cents)} x2={592} y2={y(cents)} stroke="var(--border)" />
+          <text x={left - 8} y={y(cents)} textAnchor="end" dominantBaseline="middle" fill="var(--muted)" fontSize={11}>
+            {label}
+          </text>
+        </g>
       ))}
-      {data.length > 0 && (
-        <>
-          <text
-            x={PX}
-            y={H - 4}
-            fill="var(--muted, #9ca3af)"
-            fontSize={11}
-          >
-            {data[0].date}
-          </text>
-          <text
-            x={W - PX}
-            y={H - 4}
-            textAnchor="end"
-            fill="var(--muted, #9ca3af)"
-            fontSize={11}
-          >
-            {data[data.length - 1].date}
-          </text>
-        </>
-      )}
+      <polyline points={points} fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinejoin="round" />
+      {data.map((d, i) => (
+        <circle key={d.date} cx={x(i)} cy={y(values[i])} r={3} fill="var(--accent)">
+          <title>{d.date} · {formatAmount(d.netWorth, d.currency)}</title>
+        </circle>
+      ))}
+      <text x={left} y={202} fill="var(--muted)" fontSize={11}>{data[0].date}</text>
+      <text x={592} y={202} textAnchor="end" fill="var(--muted)" fontSize={11}>
+        {data[data.length - 1].date}
+      </text>
     </svg>
   );
 }
@@ -97,36 +47,37 @@ function Sparkline({ data }: { data: NetWorthHistoryPoint[] }) {
 export default function Dashboard() {
   const [nw, setNw] = useState<NetWorth | null>(null);
   const [history, setHistory] = useState<NetWorthHistoryPoint[]>([]);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    api.get<NetWorth>("/accounts/net-worth").then(setNw).catch(() => {});
-    api
-      .get<NetWorthHistoryPoint[]>("/accounts/net-worth/history")
-      .then(setHistory)
-      .catch(() => {});
+    api.get<NetWorth>("/accounts/net-worth").then(setNw).catch(err => setError(err.message));
+    api.get<NetWorthHistoryPoint[]>("/accounts/net-worth/history")
+      .then(setHistory).catch(err => setError(err.message));
   }, []);
 
   return (
     <>
       <h1>Dashboard</h1>
-      <div className="grid">
+      {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
+      {nw?.partial && <p>Totals exclude accounts without a valuation.</p>}
+      <div className="grid" style={{ overflowWrap: "anywhere" }}>
         <div className="card">
           <div className="label">Net worth</div>
-          <div className="stat">{nw ? fmt(nw.netWorth) : "\u2014"}</div>
+          <div className="stat">{nw ? formatAmount(nw.netWorth, nw.currency) : "—"}</div>
         </div>
         <div className="card">
           <div className="label">Assets</div>
-          <div className="stat pos">{nw ? fmt(nw.assets) : "\u2014"}</div>
+          <div className="stat pos">{nw ? formatAmount(nw.assets, nw.currency) : "—"}</div>
         </div>
         <div className="card">
           <div className="label">Liabilities</div>
-          <div className="stat neg">{nw ? fmt(nw.liabilities) : "\u2014"}</div>
+          <div className="stat neg">{nw ? formatAmount(nw.liabilities, nw.currency) : "—"}</div>
         </div>
       </div>
       {history.length > 1 && (
         <div className="card" style={{ marginTop: 24 }}>
           <div className="label" style={{ marginBottom: 12 }}>
-            Net worth over time
+            Net worth over time ({history[0].currency})
           </div>
           <Sparkline data={history} />
         </div>

@@ -5,17 +5,22 @@ import { api } from "./api";
 interface InviteResult {
   token: string;
   role: Role;
-  email?: string | null;
+  email: string;
   expiresAt: string;
+}
+
+interface Enrollment {
+  secret: string;
+  enrollment: string;
 }
 
 interface AuthState {
   user: SessionUser | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, otp?: string) => Promise<void>;
   logout: () => Promise<void>;
-  register: (email: string, password: string, token?: string) => Promise<void>;
-  createInvite: (opts?: { email?: string; role?: Role; expiresInSeconds?: number }) => Promise<InviteResult>;
+  register: (email: string, password: string, token: string, otp?: string, enrollment?: string) => Promise<Enrollment | null>;
+  createInvite: (opts: { email: string; role: Role; otp?: string }) => Promise<InviteResult>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -24,15 +29,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const refresh = () => api.get<SessionUser>("/auth/me").then(setUser);
-
   useEffect(() => {
-    refresh().catch(() => setUser(null)).finally(() => setLoading(false));
+    let active = true;
+    api.get<SessionUser>("/auth/me")
+      .then(result => { if (active) setUser(result); })
+      .catch(() => { if (active) setUser(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, []);
 
-  const login = async (email: string, password: string) => {
-    await api.post("/auth/login", { email, password });
-    await refresh();
+  const login: AuthState["login"] = async (email, password, otp) => {
+    setUser(await api.post<SessionUser>("/auth/login", { email, password, otp }));
   };
 
   const logout = async () => {
@@ -40,18 +47,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   };
 
-  const register = async (email: string, password: string, token?: string) => {
-    await api.post("/auth/register", { email, password, ...(token ? { token } : {}) });
-    await refresh();
+  const register: AuthState["register"] = async (email, password, token, otp, enrollment) => {
+    const result = await api.post<SessionUser | Enrollment>("/auth/register", {
+      email, password, token, otp, enrollment,
+    });
+    if ("enrollment" in result) return result;
+    setUser(result);
+    return null;
   };
 
-  const createInvite = async (opts?: { email?: string; role?: Role; expiresInSeconds?: number }) => {
-    return api.post<InviteResult>("/auth/invite", {
-      email: opts?.email || undefined,
-      role: opts?.role ?? "MEMBER",
-      expiresInSeconds: opts?.expiresInSeconds,
-    });
-  };
+  const createInvite: AuthState["createInvite"] = opts => api.post<InviteResult>("/auth/invite", opts);
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout, register, createInvite }}>
