@@ -67,7 +67,10 @@ inviteRouter.post("/invite", authenticate, authorize("OWNER", "ADMIN"), async (r
 inviteRouter.get("/invites", authenticate, authorize("OWNER", "ADMIN"), async (req, res, next) => {
   try {
     res.json(await prisma.inviteToken.findMany({
-      where: { householdId: req.session!.householdId },
+      where: {
+        householdId: req.session!.householdId,
+        ...(req.query.pending === "true" ? { usedAt: null, expiresAt: { gt: new Date() } } : {}),
+      },
       orderBy: { createdAt: "desc" },
       select: { id: true, createdById: true, email: true, role: true, usedAt: true, expiresAt: true, createdAt: true },
     }));

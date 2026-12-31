@@ -108,4 +108,25 @@ test("administrator invitation requires owner confirmation and authenticator enr
   const pending = await post("/invite", cookie(admin)).send({ email: email() }).expect(201);
   await post("/invites/" + pending.body.id + "/revoke", cookie(admin)).expect(204);
   await post("/register").send({ email: pending.body.email, token: pending.body.token, password }).expect(400);
+
+  // The used admin invitation and revoked invitation remain in history.
+  // Only the replacement for the same email should still be pending here.
+  const { owner: other } = await fixture();
+  const createInvite = (createdById: string, householdId: string, expiresAt: Date) =>
+    prisma.inviteToken.create({ data: {
+      createdById, householdId, expiresAt, email: pending.body.email, tokenHash: tokenHash(randomUUID()),
+    } });
+  const future = new Date(Date.now() + 3600_000);
+  const expired = await createInvite(admin.body.id, admin.body.householdId, new Date(Date.now() - 3600_000));
+  const replacement = await createInvite(admin.body.id, admin.body.householdId, future);
+  await createInvite(other.id, other.householdId, future);
+  const list = (query: string) => app.get("/api/auth/invites" + query).set("Cookie", ownerCookie).expect(200);
+  const active = await list("?pending=true");
+  const history = await list("");
+  const ids = (rows: { id: string }[]) => rows.map(row => row.id).sort();
+  assert.deepEqual(ids(active.body), [replacement.id]);
+  assert.deepEqual(ids(history.body), [invite.body.id, pending.body.id, expired.id, replacement.id].sort());
+  for (const entry of [...active.body, ...history.body]) {
+    assert(!("token" in entry) && !("tokenHash" in entry));
+  }
 });

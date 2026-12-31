@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Role } from "@fo/shared";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -26,8 +26,10 @@ interface Invite {
   expiresAt: string;
 }
 
+const pending = (invite: Invite) => !invite.usedAt && Date.parse(invite.expiresAt) > Date.now();
+
 export default function Members() {
-  const { user, createInvite } = useAuth();
+  const { user, createInvite, sessionChecks } = useAuth();
   const canInvite = user?.role === "OWNER" || user?.role === "ADMIN";
 
   const [members, setMembers] = useState<Member[]>([]);
@@ -41,40 +43,86 @@ export default function Members() {
   const [otp, setOtp] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<Role>("MEMBER");
-  const [inviteResult, setInviteResult] = useState<{ link: string; role: Role } | null>(null);
+  const [inviteResult, setInviteResult] = useState<{ id: string; link: string; expiresAt: string } | null>(null);
   const [inviteError, setInviteError] = useState("");
+  const [listError, setListError] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
+  const inviteRequest = useRef(0);
+  const peopleRequest = useRef(0);
+  const current = invites.find(i => i.id === inviteResult?.id && pending(i));
 
-  const load = async () => {
-    if (!canInvite) return;
+  const refreshInvites = async () => {
+    const request = ++inviteRequest.current;
     try {
-      const [people, users, invitations] = await Promise.all([
+      const rows = await api.get<Invite[]>("/auth/invites?pending=true");
+      if (request !== inviteRequest.current) return null;
+      const active = rows.filter(pending);
+      setInvites(active);
+      setListError("");
+      // A new invitation to the same email has a different one-time link.
+      setInviteResult(result => active.some(i => i.id === result?.id) ? result : null);
+      return active;
+    } catch {
+      if (request !== inviteRequest.current) return null;
+      setInvites([]);
+      setListError("Could not verify pending invitations. Links are hidden until verified.");
+    }
+  };
+
+  const loadPeople = async () => {
+    const request = ++peopleRequest.current;
+    try {
+      const [people, users] = await Promise.all([
         api.get<Member[]>("/members"),
         api.get<Account[]>("/auth/users"),
-        api.get<Invite[]>("/auth/invites"),
       ]);
+      if (request !== peopleRequest.current) return;
       setMembers(people);
       setAccounts(users);
-      setInvites(invitations.filter(i => !i.usedAt && Date.parse(i.expiresAt) > Date.now()));
     } catch (err) {
-      setError((err as Error).message);
+      if (request === peopleRequest.current) setError((err as Error).message);
     }
   };
   useEffect(() => {
-    load();
-  }, [canInvite]);
+    if (!canInvite) return;
+    void loadPeople();
+    void refreshInvites();
+    return () => { inviteRequest.current++; peopleRequest.current++; };
+  }, [canInvite, sessionChecks]);
+
+  useEffect(() => {
+    const next = invites.reduce((time, i) => Math.min(time, Date.parse(i.expiresAt)),
+      inviteResult ? Date.parse(inviteResult.expiresAt) : Infinity);
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => {
+      setInvites(rows => rows.filter(pending));
+      setInviteResult(result => result && Date.parse(result.expiresAt) > Date.now() ? result : null);
+    }, Math.max(0, next - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [invites, inviteResult]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
   if (!canInvite) return <p>Only owners and administrators can manage access.</p>;
 
   const changeAccess = async (path: string, prompt: string, status?: string) => {
     if (!window.confirm(prompt)) return;
     setError("");
-    setInviteResult(null);
+    inviteRequest.current++;
+    if (inviteResult && path === `/auth/invites/${inviteResult.id}/revoke`) setInviteResult(null);
     try {
       await api.post(path, status ? { status } : {});
-      await load();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      // A different manager may already have revoked this invitation.
+      await Promise.all([loadPeople(), refreshInvites()]);
     }
   };
 
@@ -90,7 +138,7 @@ export default function Members() {
       setFullName("");
       setRelation("");
       setEmail("");
-      load();
+      await Promise.all([loadPeople(), refreshInvites()]);
     } catch (err: any) {
       setError(err.message);
     }
@@ -98,6 +146,9 @@ export default function Members() {
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (generating) return;
+    setGenerating(true);
+    inviteRequest.current++;
     setInviteError("");
     setInviteResult(null);
     setCopied(false);
@@ -108,31 +159,45 @@ export default function Members() {
         role: inviteRole,
       });
       const link = `${window.location.origin}/register#token=${res.token}`;
-      setInviteResult({ link, role: res.role });
+      setInviteResult({ id: res.id, link, expiresAt: res.expiresAt });
       setInviteEmail("");
       setOtp("");
-      await load();
     } catch (err: any) {
       setInviteError(err.message);
+    } finally {
+      await refreshInvites();
+      setGenerating(false);
     }
   };
 
-  const copyLink = () => {
-    if (!inviteResult) return;
-    if (!navigator.clipboard) {
-      setInviteError("Copy the link manually using your browser.");
-      return;
-    }
-    navigator.clipboard.writeText(inviteResult.link).then(() => {
+  const copyLink = async () => {
+    if (!inviteResult || !current || copying) return;
+    setInviteError("");
+    setCopying(true);
+    try {
+      const active = await refreshInvites();
+      if (active === null) {
+        setInviteError("The invitation list changed. Check the recipient and try copying again.");
+        return;
+      }
+      if (!active) return;
+      if (!active.some(i => i.id === inviteResult.id && pending(i))) {
+        setInviteError("This invitation is no longer pending.");
+        return;
+      }
+      await navigator.clipboard.writeText(inviteResult.link);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }).catch(() => setInviteError("Copy the link manually using your browser."));
+    } catch {
+      setInviteError("Copy the link manually using your browser.");
+    } finally {
+      setCopying(false);
+    }
   };
 
   return (
     <>
       <h1>Members & Access</h1>
-      {error && <p style={{ color: "var(--neg)" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "var(--neg)" }}>{error}</p>}
 
       <div className="card">
         <table>
@@ -223,21 +288,22 @@ export default function Members() {
                 <option value="VIEWER">VIEWER</option>
               </select>
             </label>
-            <button type="submit">Generate Invite</button>
+            <button type="submit" disabled={generating || copying}>Generate Invite</button>
             {inviteRole === "ADMIN" && <label>Fresh owner authenticator code
               <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
                 value={otp} onChange={e => setOtp(e.target.value)} required />
             </label>}
           </form>
-          {inviteError && <p style={{ color: "var(--neg)", marginTop: 8 }}>{inviteError}</p>}
-          {inviteResult && (
+          {inviteError && <p role="alert" style={{ color: "var(--neg)", marginTop: 8 }}>{inviteError}</p>}
+          {listError && <p role="alert">{listError} <button onClick={refreshInvites}>Retry</button></p>}
+          {inviteResult && current && (
             <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
-              <p style={{ color: "var(--muted)", margin: 0 }}>Role: {inviteResult.role}</p>
+              <p style={{ color: "var(--muted)", margin: 0 }}>{current.email} · {current.role}</p>
               <small>This link is shown once. Send it only to the verified recipient via a private channel.</small>
               <code style={{ wordBreak: "break-all" }}>
                 {inviteResult.link}
               </code>
-              <button onClick={copyLink} style={{ width: "fit-content" }}>
+              <button onClick={copyLink} disabled={copying} style={{ width: "fit-content" }}>
                 {copied ? "Copied!" : "Copy Link"}
               </button>
             </div>
