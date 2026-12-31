@@ -2,6 +2,12 @@
 
 Self-hosted family wealth dashboard, accounts, portfolio, documents and members. React and Express use a same-origin API, PostgreSQL, Prisma, bcrypt passwords and revocable 8-hour sessions. Treat financial and legal data as confidential. Review the [security and upgrade guide](docs/security.md) and [vault runbook](docs/vault.md) before connecting real data.
 
+## Complete a partial net worth total
+
+When an account has no valuation, the dashboard excludes it from the current total. Owners and administrators can select **Review missing valuations** to open the filtered account list. Choose **Record Valuation** on the relevant row, enter the date and amount, and save. A recorded zero counts as a valuation. **Show all accounts** returns to the full list.
+
+The count reflects the last successful account list read. If a save succeeds but the list cannot refresh, use **Retry account list** to reload without resubmitting. Earlier dates on the chart can still be partial if they precede an account’s first valuation.
+
 ## Production Compose
 
 Use a dedicated host with encrypted storage, Docker Compose v2, a trusted TLS certificate, a private management channel and time synchronization. The examples use Bash. Build from the repository root.

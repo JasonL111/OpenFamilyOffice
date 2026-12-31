@@ -79,6 +79,29 @@ test("one snapshot renders exact balances, marks partial results and updates on 
   assert.equal(await page.locator("svg circle").last().getAttribute("fill"), "var(--accent)");
 });
 
+test("only managers can review missing valuations when current totals are partial", async t => {
+  const { page, actor, state, displayed, focus } = await fixture(t);
+  const review = page.getByRole("link", { name: "Review missing valuations", exact: true });
+  // The fixture rejects any account-detail request, including a list prefetch.
+  for (const role of ["VIEWER", "MEMBER", "ADVISOR", "OWNER", "ADMIN"]) {
+    if (actor.role !== role) {
+      actor.role = role;
+      await page.reload();
+      await displayed(initial);
+    }
+    if (role === "OWNER" || role === "ADMIN") {
+      assert.equal(await review.getAttribute("href"), "/accounts?valuation=missing", role);
+    } else {
+      assert.equal(await review.count(), 0, role);
+    }
+  }
+  state.data = snapshot("234.56");
+  state.data.history[0].partial = true;
+  await focus();
+  await displayed("USD 234.56");
+  assert.equal(await review.count(), 0, "a partial historical point does not imply a missing valuation today");
+});
+
 test("a failed refresh clears both old views and allows a retry", async t => {
   const { page, state, focus, displayed } = await fixture(t);
   state.data = null;

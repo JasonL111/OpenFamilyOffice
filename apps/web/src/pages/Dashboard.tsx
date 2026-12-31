@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { formatAmount, type NetWorthSnapshot, type NetWorthHistoryPoint } from "@fo/shared";
+import { canVisit } from "../lib/access";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -47,7 +49,7 @@ function Sparkline({ data }: { data: NetWorthHistoryPoint[] }) {
 }
 
 export default function Dashboard() {
-  const { foregroundChecks } = useAuth();
+  const { user, foregroundChecks } = useAuth();
   const [snapshot, setSnapshot] = useState<NetWorthSnapshot | null>(null);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
@@ -72,7 +74,11 @@ export default function Dashboard() {
         {error} <button type="button" onClick={() => setRetry(n => n + 1)}>Retry</button>
       </p>}
       {!snapshot && !error && <p role="status">Loading net worth…</p>}
-      {nw?.partial && <p>Totals exclude accounts without a valuation.</p>}
+      {nw?.partial && <p>
+        Totals exclude accounts without a valuation.{" "}
+        {user && canVisit("/accounts", user.role) &&
+          <Link to="/accounts?valuation=missing">Review missing valuations</Link>}
+      </p>}
       <div className="grid" style={{ overflowWrap: "anywhere" }}>
         <div className="card">
           <div className="label">Net worth</div>
