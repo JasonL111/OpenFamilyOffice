@@ -17,6 +17,74 @@ const ACCOUNT_TYPES: AccountType[] = [
   "REAL_ESTATE", "PRIVATE_EQUITY", "LOAN", "OTHER",
 ];
 
+function ValuationTime({ date }: { date: string }) {
+  return <time dateTime={date} style={{ display: "block", color: "var(--muted)", fontSize: 13 }}>
+    {date.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}
+  </time>;
+}
+
+interface HistoryPage {
+  valuations: Account["valuations"];
+  nextBefore: string | null;
+}
+
+function ValuationHistory({ account, onClose }: { account: Account; onClose: () => void }) {
+  const [boundaries, setBoundaries] = useState<string[]>([]);
+  const [page, setPage] = useState<HistoryPage | null>(null);
+  const [failed, setFailed] = useState(false);
+  const navigate = (next: string[]) => {
+    setPage(null);
+    setFailed(false);
+    setBoundaries(next);
+  };
+  useEffect(() => {
+    let active = true;
+    const before = boundaries.at(-1);
+    const query = before ? "?before=" + encodeURIComponent(before) : "";
+    api.get<HistoryPage>(`/accounts/${encodeURIComponent(account.id)}/valuations${query}`)
+      .then(result => { if (active) setPage(result); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [account.id, boundaries]);
+
+  return (
+    <section className="card" style={{ marginTop: 16 }} aria-label="Valuation history">
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+        <h2 style={{ margin: "0 auto 0 0", fontSize: 18, overflowWrap: "anywhere" }}>
+          Valuation history for {account.name}
+        </h2>
+        <button type="button" disabled={!page && !failed} onClick={() => navigate([])}>Refresh history</button>
+        <button type="button" onClick={onClose}>Close history</button>
+      </div>
+      {failed && <p role="alert">Could not load valuation history.{" "}
+        <button type="button" onClick={() => navigate([...boundaries])}>Retry history</button>
+      </p>}
+      {!failed && !page && <p role="status">Loading valuation history…</p>}
+      {page && <>
+        <p>Each time shows its last saved value. Refresh to return to the newest records.</p>
+        {page.valuations.length === 0 ? <p>No valuations recorded.</p> : (
+          <div style={{ maxHeight: "42vh", overflow: "auto" }} tabIndex={0}>
+            <table>
+              <thead><tr><th>Time (UTC)</th><th>Recorded value</th></tr></thead>
+              <tbody>
+                {page.valuations.map(row => <tr key={row.date}>
+                  <td><ValuationTime date={row.date} /></td>
+                  <td style={{ overflowWrap: "anywhere" }}>{formatAmount(row.value, row.currency)}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {(boundaries.length > 0 || page.nextBefore) && <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 12 }}>
+          {boundaries.length > 0 && <button type="button" onClick={() => navigate(boundaries.slice(0, -1))}>Newer</button>}
+          <span role="status">Page {boundaries.length + 1}</span>
+          {page.nextBefore && <button type="button" onClick={() => navigate([...boundaries, page.nextBefore!])}>Older</button>}
+        </div>}
+      </>}
+    </section>
+  );
+}
+
 export default function Accounts() {
   const [params] = useSearchParams();
   const missingOnly = params.get("valuation") === "missing";
@@ -34,6 +102,9 @@ export default function Accounts() {
   const [saving, setSaving] = useState(false);
   const selected = visible.find(a => a.id === draft?.accountId);
   const latest = selected?.valuations[0];
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  const history = visible.find(a => a.id === historyId);
+  useEffect(() => { setHistoryId(null); }, [missingOnly]);
   const listVersion = useRef(0);
 
   const load = async (saved = false) => {
@@ -75,6 +146,7 @@ export default function Accounts() {
   const editValuation = (accountId: string) => {
     if (saving || draft?.accountId === accountId) return;
     setError("");
+    if (historyId !== accountId) setHistoryId(null);
     setDraft({ accountId, date: "", amount: "" });
   };
 
@@ -138,17 +210,19 @@ export default function Accounts() {
           <tbody>
             {visible.map((a) => (
               <tr key={a.id}>
-                <td>{a.name}</td>
+                <td style={{ overflowWrap: "anywhere" }}>{a.name}</td>
                 <td>{a.type}</td>
                 <td>{a.currency}</td>
-                <td>{a.valuations[0] ? <>
+                <td style={{ overflowWrap: "anywhere" }}>{a.valuations[0] ? <>
                   {formatAmount(a.valuations[0].value, a.valuations[0].currency)}
-                  <time dateTime={a.valuations[0].date} style={{ display: "block", color: "var(--muted)", fontSize: 13 }}>
-                    {a.valuations[0].date.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}
-                  </time>
+                  <ValuationTime date={a.valuations[0].date} />
                 </> : "—"}</td>
-                <td><button disabled={saving} aria-pressed={selected?.id === a.id}
-                  onClick={() => editValuation(a.id)}>Record Valuation</button></td>
+                <td><div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <button disabled={saving} aria-pressed={selected?.id === a.id}
+                    onClick={() => editValuation(a.id)}>Record Valuation</button>
+                  <button type="button" disabled={saving || (!!selected && selected.id !== a.id)}
+                    aria-expanded={historyId === a.id} onClick={() => setHistoryId(historyId === a.id ? null : a.id)}>History</button>
+                </div></td>
               </tr>
             ))}
             {visible.length === 0 && <tr><td colSpan={5} style={{ color: "var(--muted)" }}>
@@ -157,6 +231,8 @@ export default function Accounts() {
           </tbody>
         </table>
       </div>}
+
+      {history && <ValuationHistory key={history.id} account={history} onClose={() => setHistoryId(null)} />}
 
       {draft && selected && (
         <div className="card" style={{ marginTop: 16 }}>

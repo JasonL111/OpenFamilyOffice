@@ -90,6 +90,10 @@ Use a calendar date (midnight UTC) or a UTC timestamp ending in `Z`. Timestamps 
 
 Saving at an existing timestamp revises that account's value. The web form records midnight UTC. A later observation on the same UTC day remains the latest value and determines that day's closing balance.
 
+Owners and administrators can read one household account at a time with `GET /api/accounts/:id/valuations`. The response includes up to 25 valuations in descending time order, each with a UTC date, recorded currency and signed decimal value. To read older records, pass the returned `nextBefore` as the URL-encoded `before` parameter, including all three millisecond digits and the trailing `Z`. The boundary is exclusive. A null cursor ends the list.
+
+Each page is read independently. Refresh from the first page after a correction or import. The account history shows stored balances, including the original sign of loans. Net worth treats both positive and negative loan balances as liabilities. Previous versions of a revised timestamp are unavailable here.
+
 ## Operations
 
 - Keep infrastructure backups and independent copies of both keys, protected separately. Losing a key can permanently prevent recovery. Standalone API deployments can mount key files using VAULT_KEY_FILE and MFA_KEY_FILE. Do not replace active encryption keys without a tested re-encryption procedure.

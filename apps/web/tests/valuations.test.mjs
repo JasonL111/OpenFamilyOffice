@@ -64,13 +64,15 @@ async function fixture(t, { failFirstSave = true, failFirstRead = false, path = 
   await page.goto(origin + path);
   const row = id => page.getByRole("row").filter({ hasText: "Account " + id });
   const record = id => row(id).getByRole("button", { name: "Record Valuation" });
+  const history = page.getByRole("region", { name: "Valuation history" });
+  const openHistory = id => row(id).getByRole("button", { name: "History", exact: true }).click();
   const date = page.locator('input[type="date"]');
   const amount = page.locator('input[inputmode="decimal"]');
   const fill = async () => {
     await date.fill(draft.date);
     await amount.fill(draft.value);
   };
-  return { page, row, record, date, amount, fill, posts, firstSave };
+  return { page, row, record, date, amount, fill, posts, firstSave, history, openHistory };
 }
 
 test("switching accounts or cancelling discards the previous valuation draft", async t => {
@@ -173,4 +175,80 @@ test("a successful save followed by a failed refresh only retries the read", asy
   await retryList(page);
   await page.getByText("All accounts have a valuation.").waitFor();
   assert.deepEqual(posts, [{ path: "/api/accounts/B/valuations", body: draft }]);
+});
+
+const historyA = origin + "/api/accounts/A/valuations";
+const cursor = "2026-01-23T10:45:30.123Z";
+const latest = { date: cursor, currency: "USD", value: "9007199254740993.99" };
+const displayedAmount = "USD 9,007,199,254,740,993.99";
+
+test("history preserves cents, UTC milliseconds and the draft through paging and a read retry", async t => {
+  const { page, record, fill, date, amount, history, openHistory, posts } = await fixture(t);
+  const older = historyA + "?before=" + encodeURIComponent(cursor);
+  const reads = [];
+  let failOnce = true;
+  await page.route(historyA + "*", route => {
+    const request = route.request();
+    if (request.method() !== "GET") return route.fallback();
+    reads.push(request.url());
+    if (request.url() === historyA) return route.fulfill({ json: { valuations: [latest], nextBefore: cursor } });
+    if (failOnce) {
+      failOnce = false;
+      return route.fulfill({ status: 503, json: { error: "History unavailable" } });
+    }
+    return route.fulfill({ json: {
+      valuations: [{ date: "2026-01-23T10:45:30.122Z", currency: "USD", value: "-0.01" }], nextBefore: null,
+    } });
+  });
+  await record("A").click();
+  await fill();
+  await openHistory("A");
+  const click = name => history.getByRole("button", { name, exact: true }).click();
+  const first = history.getByText(displayedAmount);
+  const second = history.getByText("USD -0.01");
+  await history.getByRole("heading", { name: "Valuation history for Account A" }).waitFor();
+  await history.getByText("2026-01-23 10:45:30.123 UTC").waitFor();
+  await first.waitFor();
+  await click("Older");
+  await click("Retry history");
+  await second.waitFor();
+  assert.equal(await first.count(), 0);
+  assert.deepEqual(reads, [historyA, older, older]);
+  await click("Newer");
+  await first.waitFor();
+  await click("Older");
+  await second.waitFor();
+  await Promise.all([page.waitForResponse(historyA), click("Refresh history")]);
+  await first.waitFor();
+  assert.equal(await second.count(), 0);
+  await click("Close history");
+  await history.waitFor({ state: "hidden" });
+  assert.equal(await date.inputValue(), draft.date);
+  assert.equal(await amount.inputValue(), draft.value);
+  assert.deepEqual(posts, []);
+});
+
+test("late history for A cannot replace B's empty history", async t => {
+  const { page, history, openHistory } = await fixture(t);
+  const gate = Promise.withResolvers();
+  await page.route(historyA, async route => {
+    await gate.promise;
+    return route.fulfill({ json: { valuations: [latest], nextBefore: null } });
+  });
+  await page.route(origin + "/api/accounts/B/valuations", route =>
+    route.fulfill({ json: { valuations: [], nextBefore: null } }));
+  try {
+    const [old] = await Promise.all([page.waitForRequest(historyA), openHistory("A")]);
+    await openHistory("B");
+    const empty = history.getByText("No valuations recorded.");
+    await empty.waitFor();
+    gate.resolve();
+    await (await old.response())?.finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await history.getByRole("heading", { name: "Valuation history for Account B" }).isVisible());
+    assert(await empty.isVisible());
+    assert.equal(await history.getByText(displayedAmount).count(), 0);
+  } finally {
+    gate.resolve();
+  }
 });
