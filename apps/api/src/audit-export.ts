@@ -1,6 +1,9 @@
 import { pathToFileURL } from "node:url";
 import { prisma } from "./db.js";
 
+const batchSize = 100;
+const retryLimit = 20;
+
 // Separate scheduled job, never started by the API. One event per request.
 // A retry after a crash may repeat an event; the receiver must deduplicate by id.
 export async function deliverBatch(endpoint: URL, token: string, send = fetch) {
@@ -11,13 +14,23 @@ export async function deliverBatch(endpoint: URL, token: string, send = fetch) {
   // rejected. Rotate rejected records so the same bad rows cannot monopolize retries.
   const retries = await prisma.auditLog.findMany({
     where: { receipt: null, rejection: { isNot: null } },
-    orderBy: [{ rejection: { lastAttemptAt: "asc" } }, { id: "asc" }], take: 20,
+    orderBy: [
+      { rejection: { lastAttemptAt: "asc" } },
+      { rejection: { attempts: "asc" } },
+      { id: "asc" },
+    ],
+    take: retryLimit,
   });
   const fresh = await prisma.auditLog.findMany({
     where: { receipt: null, rejection: null },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 100 - retries.length,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: batchSize - retries.length,
   });
-  const events = [...fresh, ...retries];
+  // Start with a fresh event, then interleave retries so they can make
+  // progress even when the receiver rate-limits partway through a batch.
+  const events = [...fresh];
+  for (const [index, retry] of retries.entries()) {
+    events.splice(1 + index * (batchSize / retryLimit), 0, retry);
+  }
   let rejected = 0;
   for (const event of events) {
     const response = await send(endpoint, {
@@ -29,14 +42,20 @@ export async function deliverBatch(endpoint: URL, token: string, send = fetch) {
       },
       body: JSON.stringify(event),
     });
-    await response.body?.cancel();
+    // The status carries the acknowledgement. Discarding an unused body
+    // must not delay or override the result of a completed request.
+    void response.body?.cancel().catch(() => {});
     if ([400, 413, 415, 422].includes(response.status)) {
-      // Store no response text or request payload. A rejection is not a receipt.
-      await prisma.auditRejection.upsert({
-        where: { eventId: event.id },
-        create: { eventId: event.id, lastStatus: response.status },
-        update: { lastStatus: response.status, attempts: { increment: 1 }, lastAttemptAt: new Date() },
-      });
+      // Use the database clock for both initial and subsequent rejections.
+      // A worker clock behind the database must not move a retry backwards.
+      await prisma.$executeRaw`
+        INSERT INTO "AuditRejection" ("eventId", "lastStatus", "lastAttemptAt")
+        VALUES (${event.id}, ${response.status}, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+        ON CONFLICT ("eventId") DO UPDATE SET
+          "lastStatus" = EXCLUDED."lastStatus",
+          "lastAttemptAt" = EXCLUDED."lastAttemptAt",
+          "attempts" = "AuditRejection"."attempts" + 1
+      `;
       rejected++;
       continue;
     }
