@@ -3,6 +3,7 @@ import type { Role, SessionUser } from "@fo/shared";
 import { api, invalidateSession, sessionCookieChanged, sessionVersion, watchSession } from "./api";
 
 interface InviteResult {
+  id: string;
   token: string;
   role: Role;
   email: string;
@@ -63,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             current.role !== user.role || current.email !== user.email) {
           invalidateSession();
         } else {
-          // Per-document permissions can change without a change of identity.
+          // Grants and pending invitations can change without a change of identity.
           setSessionChecks(count => count + 1);
         }
       } catch {
