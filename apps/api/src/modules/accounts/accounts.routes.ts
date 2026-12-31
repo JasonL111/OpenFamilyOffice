@@ -1,4 +1,5 @@
 import { Router } from "express";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../db.js";
 import { authenticate } from "../../middleware/authenticate.js";
@@ -68,8 +69,8 @@ accountsRouter.post("/", managers, async (req, res, next) => {
   }
 });
 
-function loadSummary(householdId: string, history: boolean) {
-  return prisma.household.findUniqueOrThrow({
+function loadSummary(householdId: string, history: boolean, db: Prisma.TransactionClient = prisma) {
+  return db.household.findUniqueOrThrow({
     where: { id: householdId },
     select: {
       baseCurrency: true,
@@ -100,6 +101,23 @@ accountsRouter.get("/net-worth/history", async (req, res, next) => {
   try {
     const { baseCurrency, accounts } = await loadSummary(req.session!.householdId, true);
     res.json(netWorthHistory(baseCurrency, accounts));
+  } catch (e) {
+    next(e);
+  }
+});
+
+accountsRouter.get("/net-worth/snapshot", async (req, res, next) => {
+  try {
+    // Prisma can read the household, accounts and valuations in separate
+    // statements. Keep them on one snapshot, then compute outside the transaction.
+    const { baseCurrency, accounts } = await prisma.$transaction(
+      tx => loadSummary(req.session!.householdId, true, tx),
+      { isolationLevel: "RepeatableRead" },
+    );
+    res.json({
+      summary: netWorth(baseCurrency, accounts),
+      history: netWorthHistory(baseCurrency, accounts),
+    });
   } catch (e) {
     next(e);
   }

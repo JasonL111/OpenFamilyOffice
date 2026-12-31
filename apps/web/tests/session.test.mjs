@@ -39,10 +39,12 @@ async function fixture(t, active = true) {
     }
     if (p.startsWith("/api/") && !session.active) return json({ error: "Session expired" }, 401);
     if (p === "/api/auth/me") return json(actor);
-    if (p === "/api/accounts/net-worth") {
-      return json({ assets: balance, liabilities: "0.00", netWorth: balance, currency: "USD" });
+    if (p === "/api/accounts/net-worth/snapshot") {
+      return json({
+        summary: { assets: balance, liabilities: "0.00", netWorth: balance, currency: "USD", partial: false },
+        history: [],
+      });
     }
-    if (p === "/api/accounts/net-worth/history") return json([]);
     if (p === "/" || p === "/login" || p.startsWith("/assets/")) {
       const asset = p.startsWith("/assets/") ? p : "/index.html";
       return route.fulfill({ path: fileURLToPath(new URL("../dist" + asset, import.meta.url)) });

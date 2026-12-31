@@ -9,6 +9,8 @@ import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { amount, quantity } from "../src/modules/accounts/finance.js";
 
+const snapshot = "/accounts/net-worth/snapshot";
+
 test("reject amounts or quantities that would be rounded on storage", () => {
   for (const value of ["0.009", "1e3", "9".repeat(27), "NaN", Number.MAX_SAFE_INTEGER + 1, 0.1]) {
     assert.equal(amount.safeParse(value).success, false);
@@ -52,24 +54,40 @@ test("household, role, financial precision, reporting, and audit controls", asyn
   assert.equal(bank.body.currency, "CNY");
   const loan = await owner.post("/accounts", { name: "Loan", type: "LOAN", ownerEntityId: entity.id }).expect(201);
   assert.deepEqual((await other.get("/accounts").expect(200)).body, []);
+  await request(createApp()).get("/api" + snapshot).expect(401);
+  const zero = { assets: "0.00", liabilities: "0.00", netWorth: "0.00" };
+  assert.deepEqual((await admin.get(snapshot).expect(200)).body, {
+    summary: { ...zero, currency: "CNY", partial: true }, history: [],
+  });
   const bankPath = `/accounts/${bank.body.id}/valuations`;
   const valuation = { date: "2026-03-01", value: "900719925474099123456789.12" };
   await other.post(bankPath, valuation).expect(404);
   await admin.post(bankPath, { ...valuation, currency: "USD" }).expect(409);
   await admin.post(bankPath, { ...valuation, value: "0.001" }).expect(400);
   await admin.post(bankPath, valuation).expect(201);
-  assert.equal((await admin.get("/accounts/net-worth")).body.partial, true);
-  assert.deepEqual((await admin.get("/accounts/net-worth/history").expect(200)).body, [
+  const partialSummary = (await admin.get("/accounts/net-worth").expect(200)).body;
+  assert.equal(partialSummary.partial, true);
+  const partialHistory = (await admin.get("/accounts/net-worth/history").expect(200)).body;
+  assert.deepEqual(partialHistory, [
     { date: "2026-03-01", netWorth: valuation.value, currency: "CNY", partial: true },
   ]);
+  assert.deepEqual((await admin.get(snapshot).expect(200)).body, { summary: partialSummary, history: partialHistory });
   await owner.post(`/accounts/${loan.body.id}/valuations`, { date: "2026-03-02", value: "-0.01" }).expect(201);
   await owner.post(bankPath, { date: "2026-03-03", value: "3.12" }).expect(201);
   await owner.post(bankPath, { date: "2026-03-03T13:00:00Z", value: "1.23" }).expect(201);
-  assert.deepEqual((await owner.get("/accounts/net-worth/history")).body, [
+  const summary = { assets: "1.23", liabilities: "0.01", netWorth: "1.22", currency: "CNY", partial: false };
+  const history = [
     { date: "2026-03-01", netWorth: valuation.value, currency: "CNY", partial: true },
     { date: "2026-03-02", netWorth: "900719925474099123456789.11", currency: "CNY", partial: false },
     { date: "2026-03-03", netWorth: "1.22", currency: "CNY", partial: false },
-  ]);
+  ];
+  assert.deepEqual((await owner.get("/accounts/net-worth/history").expect(200)).body, history);
+  for (const manager of [owner, admin]) {
+    assert.deepEqual((await manager.get(snapshot).expect(200)).body, { summary, history });
+  }
+  assert.deepEqual((await other.get(snapshot).expect(200)).body, {
+    summary: { ...zero, currency: "USD", partial: false }, history: [],
+  });
   for (const role of ["MEMBER", "ADVISOR", "VIEWER"] as const) {
     const limited = await actor(a.id, role);
     for (const path of ["/accounts", "/members", "/portfolio/holdings"]) {
@@ -77,9 +95,8 @@ test("household, role, financial precision, reporting, and audit controls", asyn
       await limited.post(path, {}).expect(403);
     }
     await limited.post(bankPath, valuation).expect(403);
-    assert.deepEqual((await limited.get("/accounts/net-worth").expect(200)).body, {
-      assets: "1.23", liabilities: "0.01", netWorth: "1.22", currency: "CNY", partial: false,
-    });
+    assert.deepEqual((await limited.get("/accounts/net-worth").expect(200)).body, summary);
+    assert.deepEqual((await limited.get(snapshot).expect(200)).body, { summary, history });
   }
   const holding = {
     accountId: bank.body.id, instrumentName: "Local fund", symbol: "TEST",
@@ -110,10 +127,17 @@ test("household, role, financial precision, reporting, and audit controls", asyn
   }
   // Legacy records with incompatible currencies must never be silently summed.
   await prisma.valuation.create({
+    data: { accountId: bank.body.id, date: new Date("2026-02-01"), currency: "USD", value: "1" },
+  });
+  // Even when the latest balances are valid, a mixed history invalidates the snapshot.
+  assert.deepEqual((await admin.get("/accounts/net-worth").expect(200)).body, summary);
+  await admin.get(snapshot).expect(409);
+  await prisma.valuation.create({
     data: { accountId: bank.body.id, date: new Date("2026-04-01"), currency: "USD", value: "1" },
   });
   await admin.get("/accounts/net-worth").expect(409);
   await admin.get("/accounts/net-worth/history").expect(409);
+  await admin.get(snapshot).expect(409);
   await prisma.instrument.update({ where: { id: position.instrumentId }, data: { currency: "USD" } });
   await admin.get("/portfolio/allocation").expect(409);
 });
@@ -147,9 +171,11 @@ test("valuations preserve distinct milliseconds and report the last balance of e
     const value = points[points.length - 1][1];
     const [row] = (await owner.get("/accounts").expect(200)).body;
     assert.equal(row.valuations[0].value, value);
-    assert.equal((await owner.get("/accounts/net-worth").expect(200)).body.netWorth, value);
+    const summary = (await owner.get("/accounts/net-worth").expect(200)).body;
+    assert.equal(summary.netWorth, value);
     const history = (await owner.get("/accounts/net-worth/history").expect(200)).body;
     assert.deepEqual(history, points.map(([date, netWorth]) => ({ date, netWorth, currency: "USD", partial: false })));
+    assert.deepEqual((await owner.get(snapshot).expect(200)).body, { summary, history });
   };
   await checkReports([["2024-02-29", "12.03"]]);
   await save("2024-03-01T00:00:00Z", "14.05").expect(201);

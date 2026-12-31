@@ -57,6 +57,12 @@ The invitation link carries a single-use credential in its URL fragment. Give it
 
 Send decimal strings for amounts and quantities. Safe whole numbers are accepted. The server rejects excess precision rather than relying on storage rounding. Net worth values use decimal strings and include currency and a partial flag for missing valuations. Each history point also has a partial flag. It stays true until every current account has a recorded valuation at or before that UTC date. This conservative definition can mark periods before an account opened as partial. It does not measure valuation freshness. Allocation returns `{currency, byClass}`. Mixed currencies or missing allocation prices return HTTP 409. There is no FX conversion. Use the household base currency with two decimal places. The default is USD. Reconcile missing valuations and prices before formal reporting.
 
+### Dashboard snapshots
+
+`GET /api/accounts/net-worth/snapshot` returns `{summary, history}` for the signed-in household. Both are computed from the same repeatable-read snapshot. An empty history has no observations. A nonempty history ends with the same net worth, currency and partial flag as the summary. Incompatible currencies anywhere in the report cause HTTP 409 for the entire snapshot. All existing household summary roles retain access. Account details remain restricted.
+
+Deploy the API before the updated dashboard. The standalone net worth and history endpoints remain available for callers that only need one result. Independent requests can observe different revisions.
+
 ### Recording account valuations
 
 Use a calendar date (midnight UTC) or a UTC timestamp ending in `Z`. Timestamps must be exact to the millisecond. Additional fractional digits are accepted only when all are zero. For example, `12:30:00.123000Z` and `12:30:00.123Z` denote the same time. The API rejects nonzero sub-millisecond precision with HTTP 400 before writing anything. Review source timestamps before importing. Truncating multiple observations to the same millisecond can replace an earlier observation.
